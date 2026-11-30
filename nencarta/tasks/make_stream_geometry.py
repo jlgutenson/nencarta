@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import geopandas as gpd
+import numpy as np
 import pandas as pd
 
 from nencarta.core.raster import Raster
@@ -38,10 +39,24 @@ def _filter_streams_by_stream_order(stream_df: gpd.GeoDataFrame, strm_order_fiel
     return stream_df[stream_df[strm_order_field].between(strm_order_low, strm_order_high)]
 
 
+def _filter_streams_by_drainage_area(stream_df: gpd.GeoDataFrame, field: str) -> gpd.GeoDataFrame:
+    """Keep only finite, positive drainage areas for the bathymetry depth power law."""
+    area = pd.to_numeric(stream_df[field], errors="coerce")
+    valid = np.isfinite(area) & (area > 0)
+    filtered = stream_df.loc[valid].copy()
+    filtered[field] = area.loc[valid]
+    removed = len(stream_df) - len(filtered)
+    if removed:
+        LOG.warning(f"Removed {removed} stream geometries whose drainage area in '{field}' is not finite and "
+                    "greater than zero; these reaches cannot use the bathymetry depth power law.")
+    return filtered
+
+
 def make_stream_geometry(workspace: Workspace,) -> Path:
     """
     Write the domain's streams (workspace.DEM_StrmShp): the reaches of flowline or source_flowlines that overlap the
-    DEM, in the DEM's CRS, less those removed by lake_filter_json, the stream order bounds and exclude. A
+    DEM, in the DEM's CRS, less those removed by lake_filter_json, the stream order bounds and exclude. With the
+    bathymetry depth power law, also drop reaches without a finite, positive drainage area. A
     downstream ID outside the domain becomes -1. Moved, the streams keep every stream order here: the moved network
     drops those outside the bounds (see move_streams._within_stream_order_bounds).
     """
@@ -121,9 +136,20 @@ def make_stream_geometry(workspace: Workspace,) -> Path:
     # (see tasks.configs._drainage_area_power_laws)
     if configs.area_km2_field and configs.area_km2_field not in gdf.columns:
         if configs.area_m2_field and configs.area_m2_field in gdf.columns:
-            gdf[configs.area_km2_field] = gdf[configs.area_m2_field] * 1e-6
-        elif configs.uses_depth_power_law:
-            raise ValueError(f"Area field '{configs.area_m2_field}' not found in stream geometry; cannot use the depth's power law (arc_args' coefficient_depth).")
+            gdf[configs.area_km2_field] = pd.to_numeric(gdf[configs.area_m2_field], errors="coerce") * 1e-6
+
+    if configs.uses_depth_power_law and not configs.disable_bathymetry:
+        # Match ARC's field preference, including the m2 fallback, before rasterizing or moving the streams.
+        field = next((field for field in (configs.area_km2_field, configs.area_m2_field)
+                      if field and field in gdf.columns), None)
+        if field is None:
+            raise ValueError(f"Drainage area fields '{configs.area_km2_field}' and '{configs.area_m2_field}' not "
+                             "found in stream geometry; cannot use the bathymetry depth power law.")
+        gdf = _filter_streams_by_drainage_area(gdf, field)
+        if gdf.empty:
+            if configs.raise_errors_if_nothing_in_domain:
+                raise ValueError(f"No stream geometries have a finite drainage area greater than zero in '{field}'.")
+            return None
 
     existing_river_ids = set(gdf[configs.stream_id_field])
     # Set the downstream id to -1 for any river that has a downstream id that is not in the existing river ids
