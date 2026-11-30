@@ -372,7 +372,14 @@ puts it into the DEM the flood maps are made on (see
     each reach's drainage area in km², which ARC's drainage-area power laws take
     (`arc_args`' `coefficient_width`, `exponent_width`, `coefficient_depth` and
     `exponent_depth`). nencarta adds it to the streams from `area_m2_field`
-    where it's missing.
+    where it's missing. When bathymetry is enabled and `arc_args` supplies the
+    depth power law, nencarta removes reaches whose selected drainage area is
+    missing, nonnumeric, nonfinite, zero or negative before saving the domain's
+    `StrmShp` and preparing downstream inputs. Links to removed downstream
+    reaches become `-1`. Set `overwrite: true` when rerunning an existing output
+    directory so the stream geometry and dependent outputs are regenerated.
+    After updating NenCarta's Python source, restart the application or Python
+    kernel first; `overwrite` rebuilds outputs but does not reload imported code.
 
 * <a id="json-area_m2_field"></a>`area_m2_field` (text, default `DSContArea`): Stream attribute with
     drainage area in m², used when `area_km2_field` is missing.
