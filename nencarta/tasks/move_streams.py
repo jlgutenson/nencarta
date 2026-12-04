@@ -27,6 +27,7 @@ from nencarta.tasks.make_bathy_water_mask import (
 from nencarta.tasks.make_stream_geometry import _filter_streams_by_stream_order
 from nencarta.tasks.stream_conflation import (
     D8_OFFSETS,
+    PARTWAY_COL,
     ConflationSettings,
     _line_parts,
     cell_sizes_m,
@@ -36,6 +37,7 @@ from nencarta.tasks.stream_conflation import (
     d8_offset_tables as _d8_offset_tables,
 )
 from nencarta.tasks.stream_relocation import (
+    WHOLE_LINE_COLUMN,
     breach_dammed_rivers,
     relocate_misplaced_reaches,
 )
@@ -156,8 +158,8 @@ def _rasterize_polygons(ds: gdal.Dataset, gdf: gpd.GeoDataFrame | None) -> None:
 
     ogr_ds = None  # noqa: F841
 
-# The burn fills the cells between a line's vertices up to this many cells apart (see _burn_linestring)
-MAX_BURN_GAP_CELLS = 3
+# The burn fills the cells between the vertices of a line relocation can't vouch for up to this far apart
+MAX_BURN_GAP_M = 100.0
 
 # Flow directions are D8 pointer codes (see stream_conflation.D8_OFFSETS), Int16 with this nodata
 FLOWDIR_NODATA = -32768
@@ -815,6 +817,8 @@ def burn_streams_and_move_streams(workspace: Workspace) -> Path:
             burned if should_move_streams else None,
             unburned
         )
+        # Which lines the burn could cut all along is for the burn alone
+        source_gdf = source_gdf.drop(columns=[WHOLE_LINE_COLUMN], errors="ignore")
         unfilled = lowered[0] if lowered else None
         dem_for_conflation_path = workspace.fixed_dem
     elif should_move_streams:
@@ -1259,6 +1263,17 @@ def _with_area_km2(source_gdf: gpd.GeoDataFrame, configs) -> tuple[gpd.GeoDataFr
     
     return source_gdf, None
 
+def _no_area_message(source_gdf: gpd.GeoDataFrame, configs) -> str:
+    """Why relocate_misplaced_streams can't run on ``source_gdf``: it has neither area field, with the columns that
+    look like drainage areas, if any."""
+    looks_like_area = [c for c in source_gdf.columns
+                       if c != source_gdf.geometry.name and ("area" in c.lower() or "dasqkm" in c.lower())]
+    hint = f" Columns that look like drainage areas: {', '.join(looks_like_area)}." if looks_like_area else ""
+    return (f"relocate_misplaced_streams needs each reach's drainage area, but the stream lines have neither "
+            f"area_km2_field ({configs.area_km2_field!r}) nor area_m2_field ({configs.area_m2_field!r}).{hint} "
+            f"Set one of them to a column the lines have (NHDPlus: area_km2_field 'TotDASqKM'; GEOGLOWS: "
+            f"area_m2_field 'DSContArea'), or turn relocate_misplaced_streams off.")
+
 def relocate_misplaced_streams(workspace: Workspace, source_gdf: gpd.GeoDataFrame, dem_raster: Raster,
                                derived: bool = False, dem: np.ndarray | None = None) -> gpd.GeoDataFrame:
     """
@@ -1268,15 +1283,16 @@ def relocate_misplaced_streams(workspace: Workspace, source_gdf: gpd.GeoDataFram
 
     When ``derived``, workspace.filled_dem and workspace.flowdir are the unburned DEM's, and are used unless it
     dams a river; otherwise the flow directions are derived here. ``dem``, if given, is what ``dem_raster`` holds,
-    already read.
+    already read. The lines come back with WHOLE_LINE_COLUMN, which of them the burn may cut all along (see
+    _line_cells), left out of the file saved. Lines with no drainage area are an error.
     """
     configs = workspace.configs
     workspace.relocated_StrmShp.unlink(missing_ok=True)
     gdf, area_col = _with_area_km2(source_gdf, configs)
     if area_col is None:
-        LOG.warning("Misplaced streams weren't relocated: the streams have no drainage area "
-                    "(area_km2_field or area_m2_field).")
-        return source_gdf
+        # Asked for, relocation can't go without the areas: skipped, the burn cuts misplaced lines into the DEM where
+        # the source draws them, and nothing but a warning in the log says so
+        raise ValueError(_no_area_message(source_gdf, configs))
 
     if dem is None:
         dem = dem_raster.read_array()
@@ -1305,14 +1321,17 @@ def relocate_misplaced_streams(workspace: Workspace, source_gdf: gpd.GeoDataFram
     streams = streams.drop(columns=["__area_km2"], errors="ignore")
     changed = ~streams.geometry.geom_equals(source_gdf.geometry).to_numpy()
     if not changed.any():
-        return source_gdf
-    
+        if WHOLE_LINE_COLUMN not in streams.columns:
+            return source_gdf
+        return source_gdf.assign(**{WHOLE_LINE_COLUMN: streams[WHOLE_LINE_COLUMN].to_numpy()})
+
     kwargs = {'index': False}
     if workspace.relocated_StrmShp.suffix.lower() == '.parquet':
         kwargs.update(compression='brotli', write_covering_bbox=True, geometry_encoding='geoarrow')
 
     workspace.relocated_StrmShp.parent.mkdir(parents=True, exist_ok=True)
-    Vector.save_any_geom(streams, workspace.relocated_StrmShp, **kwargs)
+    Vector.save_any_geom(streams.drop(columns=[WHOLE_LINE_COLUMN], errors="ignore"), workspace.relocated_StrmShp,
+                         **kwargs)
 
     _replace_lines_in_water_mask(workspace, dem_raster, streams[changed], streams.loc[changed, configs.stream_id_field])
     return streams
@@ -1472,6 +1491,8 @@ def _without_reaches(streams: gpd.GeoDataFrame, reaches: set, id_col: str, ds_co
     
     streams = streams[~streams[id_col].isin(reaches)].copy()
     streams.loc[streams[ds_col].isin(reaches), ds_col] = -1
+    if PARTWAY_COL in streams.columns:
+        streams.loc[streams[PARTWAY_COL].isin(reaches), PARTWAY_COL] = -1
     return streams
 
 def _write_stream_raster(path: Path, streams: np.ndarray, reference: Raster) -> None:
@@ -1952,8 +1973,18 @@ def smooth_burned_dem(
 
         if paths:
             # Only the steps down the lines' own paths: lines that touch elsewhere (a tributary beside the river, a
-            # bend come back on itself) aren't the next step down either one
-            above, below = _path_steps(dem, paths)
+            # bend come back on itself) aren't the next step down either one. Nor is a start cell the burn left as
+            # it was, but on the water it keeps (fixed): the ground beside a reach above burned only near its
+            # vertices (see _line_cells). Ramped up toward it, a line's top rose above the river running into it,
+            # and the bank beside was raised again above that, damming the river.
+            burned, unburned = dem.ravel(), original.ravel()
+            kept = None if fixed is None else np.asarray(fixed, bool).ravel()
+
+            def touched(starts: np.ndarray) -> np.ndarray:
+                at = burned[starts] != unburned[starts]
+                return starts[at if kept is None else at | kept[starts]]
+
+            above, below = _path_steps(dem, [(touched(starts), cells) for starts, cells in paths])
             line_cells, line, _ = _ramp_terraces(dem, lines, 0, above=above, below=below)
         else:
             line_cells, line, _ = _ramp_terraces(dem, lines, step)
@@ -2149,6 +2180,12 @@ def burn_streams_into_dem(
         streams_gdf = streams_gdf.iloc[np.argsort(streams_gdf[id_col].map(burn_order).to_numpy(), kind="stable")]
     except nx.NetworkXUnfeasible:
         LOG.warning("The source stream network has a cycle, so its reaches are burned in table order.")
+
+    # The lines relocation found the burn may cut all along (see _line_cells); without relocation, none
+    whole_line = {}
+    if WHOLE_LINE_COLUMN in streams_gdf.columns:
+        flags = streams_gdf[WHOLE_LINE_COLUMN].fillna(False).astype(bool)
+        whole_line = flags.groupby(streams_gdf[id_col]).any().to_dict()
     streams_gdf = streams_gdf.set_index(id_col)
 
     dx_by_row, dy = cell_sizes_m(dem_ds.GetGeoTransform(), dem_ds.GetProjection(), dem.shape[0])
@@ -2169,7 +2206,8 @@ def burn_streams_into_dem(
         
         for line in lines:
             path = burn_linestring(dem, streams, dem_ds, line, stream_id, G, streams_gdf, (dx_by_row, dy),
-                                   nodata_value, upstream.get(stream_id, []), leveled, kept)
+                                   nodata_value, upstream.get(stream_id, []), leveled, kept,
+                                   whole_line.get(stream_id, False))
             if path is not None and paths is not None:
                 paths.append(path)
                 if path_reaches is not None:
@@ -2253,13 +2291,15 @@ def burn_linestring(
         nodata_value: float,
         upstream_ids: list | None = None,
         leveled: np.ndarray | None = None,
-        kept: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray] | None:
+        kept: np.ndarray | None = None,
+        whole_line: bool = False) -> tuple[np.ndarray, np.ndarray] | None:
     """
     Burn one line of reach ``linkno`` into ``dem``, from its upstream end down, starting no higher than the
     reaches ``upstream_ids`` (default: all those flowing into it), and low enough for their water to drain into it
     (see _drain_cap; ``cell_size`` is the cells' width on each row and their height, in metres). The upstream end is
     found from the stream network, or else from the elevations. Its cells on the ``leveled`` water are left, and
-    marked in ``kept``.
+    marked in ``kept``. With ``whole_line``, the line is burned all along, however far apart its vertices; else only
+    between vertices up to MAX_BURN_GAP_M apart (see _line_cells).
 
     Returns the cells of ``upstream_ids`` its start was kept below and the cells it burned, from upstream down,
     as flat indices, or None if it burned nothing.
@@ -2349,7 +2389,8 @@ def burn_linestring(
                                  _drain_cap(dem, streams, us_row, us_col, dem[us_row, us_col], row1, col1, dx_by_row,
                                             dy, nodata_value))
 
-    rows, cols = _line_cells(dem, streams, coords, linkno, inverse_transform, row1, col1, nodata_value)
+    rows, cols = _line_cells(dem, streams, coords, linkno, inverse_transform, row1, col1, nodata_value, whole_line,
+                             dx_by_row, dy)
     left = np.zeros(rows.size, np.bool_) if leveled is None else leveled[rows, cols]
     path = _burn_cells(dem, streams, rows, cols, left, last_elevation, nodata_value, dx_by_row, dy)
     if kept is not None:
@@ -2374,13 +2415,15 @@ def _burn_linestring(
     last_elevation: float,
     nodata_value: float,
     dx_by_row: np.ndarray,
-    dy: float) -> np.ndarray:
+    dy: float,
+    whole_line: bool = False) -> np.ndarray:
     """
     Lower the cells along ``coords`` (``gt`` is the inverse geotransform) to multiples of 0.5 m that never rise
-    downstream, starting at (row1, col1) no higher than ``last_elevation`` (see _burn_cells). Returns the cells, as
+    downstream, starting at (row1, col1) no higher than ``last_elevation`` (see _burn_cells), all along with
+    ``whole_line``, else only between vertices up to MAX_BURN_GAP_M apart (see _line_cells). Returns the cells, as
     flat indices, from upstream down.
     """
-    rows, cols = _line_cells(dem, streams, coords, linkno, gt, row1, col1, nodata_value)
+    rows, cols = _line_cells(dem, streams, coords, linkno, gt, row1, col1, nodata_value, whole_line, dx_by_row, dy)
     return _burn_cells(dem, streams, rows, cols, np.zeros(rows.size, np.bool_), last_elevation, nodata_value,
                        dx_by_row, dy)
 
@@ -2394,11 +2437,16 @@ def _line_cells(
     gt: tuple,
     row1: int,
     col1: int,
-    nodata_value: float) -> tuple[np.ndarray, np.ndarray]:
+    nodata_value: float,
+    whole_line: bool,
+    dx_by_row: np.ndarray,
+    dy: float) -> tuple[np.ndarray, np.ndarray]:
     """
     The cells along ``coords`` (``gt`` is the inverse geotransform), from (row1, col1) down: reach ``linkno``'s
-    own where the stream raster has one next to a vertex, and the cells between vertices up to MAX_BURN_GAP_CELLS
-    apart. Returns their rows and columns.
+    own where the stream raster has one next to a vertex, and the cells between each vertex and the next on the DEM,
+    unless the line left the DEM between them: however far apart with ``whole_line``, else up to MAX_BURN_GAP_M apart
+    (``dx_by_row`` is the cells' width on each row and ``dy`` their height, in metres). Returns their rows and
+    columns.
     """
     xs = coords[:, 0]
     ys = coords[:, 1]
@@ -2411,20 +2459,26 @@ def _line_cells(
     cols = [col1]
     last_row = row1
     last_col = col1
+    left_dem = False  # whether a vertex since the last cell kept was off the DEM
 
     for row, col in zip(rows_[1:], cols_[1:]):
         row, col = nearest_stream_raster_pixel(streams, row, col, linkno)
 
         if not (0 <= row < nrows and 0 <= col < ncols and dem[row, col] != nodata_value):
+            left_dem = True
             continue
 
         if row != last_row or col != last_col:
-            # Vertices more than a cell apart (a line drawn a cell's length in metres apart, where cells are
-            # narrower than that one way) would skip the cells between them, and an unburned cell dams the channel.
-            # Burn the cells between them too, the reach's own where the stream raster has one. A longer gap is
-            # where the line left the DEM and came back, and is left alone.
+            # Vertices more than a cell apart would skip the cells between them. The line runs straight from one vertex to the
+            # next, so the cells between them are burned too, but for where the line left the DEM between two vertices, 
+            # whose straight line isn't the
+            # line's. All along a line relocation found on a channel, or moved onto one (whole_line). 
+            # A line it can't vouch for may be off its river, though,
+            # and cut all along it would carry the river off; its vertices alone are burned, and the cells between
+            # vertices up to MAX_BURN_GAP_M apart.
             steps = max(abs(row - last_row), abs(col - last_col))
-            if 1 < steps <= MAX_BURN_GAP_CELLS:
+            gap_m = max(abs(row - last_row) * dy, abs(col - last_col) * dx_by_row[last_row])
+            if steps > 1 and not left_dem and (whole_line or gap_m <= MAX_BURN_GAP_M):
                 for k in range(1, steps):
                     fr = last_row + (row - last_row) * k / steps
                     fc = last_col + (col - last_col) * k / steps
@@ -2442,6 +2496,8 @@ def _line_cells(
             cols.append(col)
             last_row = row
             last_col = col
+
+        left_dem = False
 
     return np.array(rows, np.int64), np.array(cols, np.int64)
 

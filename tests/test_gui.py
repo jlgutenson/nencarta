@@ -117,6 +117,30 @@ def test_fields_follow_the_streamflow_source_and_the_mapper(window):
     assert "fldpln_library_args.max_cells_per_segment" not in window.hidden
 
 
+def test_the_stochastic_settings_are_shown_and_sent_only_with_the_stochastic_model_type(window, workspace_tmp):
+    fill_required(window, workspace_tmp)
+    stochastic = {f"curve2flood_args.{arg}" for arg in gui_app.STOCHASTIC_ARG_FIELDS}
+    model_type = window.arg_fields[("curve2flood_args", "Model_Type")][0]
+    assert model_type.currentText() == "Deterministic" and stochastic <= window.hidden
+    assert window._get_params()["curve2flood_args"] == DEFAULT_CONFIG["curve2flood_args"]
+
+    model_type.setCurrentText("Stochastic")
+    window.arg_fields[("curve2flood_args", "Stochastic_Simulations")][0].setText("200")
+    window._refresh_visibility()
+    assert not stochastic & window.hidden
+    params = window._get_params()
+    # Curve2Flood's own defaults (the sigmas and the seed) are left out
+    assert params["curve2flood_args"] == {**DEFAULT_CONFIG["curve2flood_args"], "Model_Type": "Stochastic",
+                                          "Stochastic_Simulations": 200}
+    assert NencartaConfig(params).stochastic
+
+    window.save_settings()
+    again = gui_app.FloodSimulationGUI()
+    params = again._get_params()
+    again.close()
+    assert params["curve2flood_args"]["Stochastic_Simulations"] == 200
+
+
 def test_a_low_spot_range_with_fldpln_is_warned_about(window, workspace_tmp):
     fill_required(window, workspace_tmp)
     set_combo(window, "mapper", "Curve2Flood-FLDPLNpy")

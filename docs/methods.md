@@ -43,7 +43,10 @@ Dashed steps are optional.
 2. With `burn_streams`, the streams are burned into the DEM (`fixed`), so
     its flow paths follow them: each reach is lowered along its line, in 0.5 m
     steps that never rise downstream, starting no higher than the largest reach
-    flowing into it. With `use_dem_derived_channel_mask`, the burn leaves a
+    flowing into it. A line relocation moved, or kept on a channel the DEM
+    shows, is cut all along; any other only at its vertices and between those
+    up to 100 m apart, as it may be off its river and would carry the river off
+    with it. With `use_dem_derived_channel_mask`, the burn leaves a
     line where it runs on the water the DEM flattens (see
     [The channel a DEM shows](#the-channel-a-dem-shows)), and the line goes on down from there at the water's
     level; a line's end on the DEM's edge is still lowered, so the flow leaves
@@ -88,7 +91,7 @@ Dashed steps are optional.
     `new_strm_threshold_km2`, keeping the stretch that follows its line best.
     A river flowing in across the DEM's edge drains little within it, so its
     flow path from where it comes in counts as draining enough. It comes in at
-    the lowest cell on the edge within two cells of where its line crosses: a
+    the lowest cell on the edge within 60 m of where its line crosses: a
     line often crosses a cell or two off its river, on the bank, which would
     flood the land beside the river as if it were the river. A reach too little of which follows a flow path, such as a wide river whose
     flow path wanders across the water the DEM shows flat, is matched again
@@ -105,14 +108,26 @@ Dashed steps are optional.
     meet ends where it comes beside it: a small gap above the confluence,
     rather than two lines along one river. With the `Curve2Flood-FLDPLNpy`
     mapper, `lakes` cut the network, and a reach flowing out of one starts
-    below its last drop of 1 m or more a cell within 450 m of the lake, where
+    below its last drop as steep as 1 m in 30 m within 450 m of the lake, where
     the river below the outlet begins: on a dam's face or the lake's rim it
-    would flood the valley below at nearly the lake's level. A river that keeps
-    dropping like that below is a steep stream, and keeps its cells. A reach
-    left with a single cell takes one from a neighbour, and a reach left with
-    none gets a short flow path of its own near its line. So every reach with
-    part of its line on the DEM, outside lakes, is in the moved streams, but
-    for those below where their river enters the sea.
+    would flood the valley below at nearly the lake's level. A river that drops
+    like that again within 90 m below is a steep stream, and keeps its cells. A
+    reach left with a single cell takes one from a neighbour, and a reach left
+    with none gets a short flow path of its own near its line. So every reach
+    with part of its line on the DEM, outside lakes, is in the moved streams,
+    but for those below where their river enters the sea.
+
+    Reach boundaries then move so that reaches meet where the reach below
+    starts: ARC starts a reach's water surface from the first cell of the reach
+    it drains into, which for a tributary joining partway down can be
+    kilometres upstream and metres higher. A short reach matched off its river,
+    onto a gully beside it, is put back between the reaches the stream network
+    has it between. Where a tributary joins a reach partway down, that reach's
+    head or foot moves to the junction, whichever moves fewer cells, where the
+    drainage areas say the cells handed over carry the reach taking them. Where
+    neither can, a tributary joining more than 90 m below the reach's start
+    keeps its link, as an outlet would lose the river's backwater, and is
+    flagged in `partway_into`.
 6. The water mask becomes the moved streams and the water connected to them:
     the land cover's, and with `use_dem_derived_channel_mask` the channel the
     DEM shows along them too (see [The channel a DEM shows](#the-channel-a-dem-shows)), the channel this DEM has
@@ -137,8 +152,10 @@ Dashed steps are optional.
     that river's, though a narrow tributary's line runs into it, and stays.
 
 Each moved reach keeps its ID, so its flows still apply, and is one unbroken
-flow path; its downstream reach is the one its flow path drains into. The moved
-streams are saved as `matched`, as lines and as a raster.
+flow path; its downstream reach is the one its flow path drains into. Its
+`partway_into` is that reach's ID where it drains into it partway down (step
+5), and -1 otherwise. The moved streams are saved as `matched`, as lines and as
+a raster.
 
 <figure markdown="span">
   ![A grid of DEM cells with D8 arrows, three dashed source lines, and the cells each was moved onto.](figures/stream_moving.png)
@@ -217,39 +234,42 @@ clearly shows the path is the river and the line isn't:
 ```mermaid
 flowchart TD
     accDescr: The questions that decide whether a reach moves onto its path.
-    start["Trace the flow paths from the cells under the line"] --> channel
-    channel("Does the DEM show a channel<br/>along most of the path?") -- yes --> more
-    more("Clearly more of it<br/>than along the line?") -- yes --> long
+    start["Trace the flow paths from the cells under the line"] --> off
+    off("Does the DEM show the path is the river<br/>and the line isn't?") -- yes --> long
     long("Is the path about as long<br/>as the line?")
     move(["Move the reach onto its path"])
     long -- yes --> river
     long -- no --> above("Does the line run well above<br/>the path?")
     above -- yes --> river("Is the path its river,<br/>or does it lead on to the next reach?")
     river -- yes --> move
-    channel & more & above & river -- no --> keep(["Keep the line"])
+    off & above & river -- no --> keep(["Keep the line"])
 ```
 
-* **A channel along the path**: at least half of the path's cells are channel
-    cells. A channel cell is on the water the DEM flattens near the lines' level
-    (see [The channel a DEM shows](#the-channel-a-dem-shows)), or at
-    least 0.3 m below both the cells two away from it along a row, column or
-    diagonal, on ground that filling the DEM didn't raise. Across the flats
-    filling leaves, flow paths run in straight lines that say nothing about where
-    the river is.
-* **Clearly more than along the line**: the share of the path's cells that are
-    channel cells is at least 20 percentage points more than the line's. A line
-    already on a channel stays where it is. A line on its river but for a short
-    cut across the neck of a bend shares most of its cells with its path, so it
-    also moves where its path follows the bend: at least 10% longer than the
-    line, and where the two are more than 1.5 cells apart, at least 40 points
-    more of the path's cells are channel cells than of the line's.
+* **The path is the river and the line isn't**: at least half of the path's
+    cells are channel cells, and at least 20 percentage points more than of the
+    line's. A channel cell is on the water the DEM flattens near the lines'
+    level (see [The channel a DEM shows](#the-channel-a-dem-shows)), or, on the
+    filled DEM, at least 0.3 m below both the cells as far away as the river is
+    expected to be wide (1.1 m per √km² of drainage area, at least two cells)
+    along a row, column or diagonal. Across the flats filling leaves, flow paths
+    run in straight lines that say nothing about where the river is. A line
+    that strays off its river, across the neck of a bend or up a bank, shares
+    most of its cells with its path, so the two are also compared where they
+    are more than 1.5 cells apart (at least 50 m of each): there the path is
+    mostly channel, and has 40 points more than the line or the line runs
+    0.3 m or more above it with no more channel of its own. Where the path
+    isn't mostly channel there, the line moves only where it runs 7.5 m or more
+    above the path, or 1.5 m above a path through a pond the fill leveled; not
+    where the line crosses ground the fill raised too, where the DEM can't say
+    where the river runs.
 * **About as long**: the path is at least 90% as long as the stretch of line it
     stands for. A flow path following the same course as the line is up to 8%
     longer than it, so a shorter one cuts across meanders the DEM is too coarse to
     show. Unless the line runs a median of 1.5 m or more above the path (on the
-    DEM before filling): a line that climbs a bank or a valley side and comes back
-    is longer than its river without meandering, while meanders lie on the
-    floodplain, about as low as a path cutting across them.
+    DEM before filling), all along or over a stretch off it: a line that climbs a
+    bank, a valley side or a spur and comes back is longer than its river
+    without meandering, while meanders lie on the floodplain, about as low as a
+    path cutting across them.
 * **Its river**: the path drains at least half of what the reach does and ends
     near the line's end (within the distance the paths are traced), or it leads
     on into the reach it flows into: down its flow path, it reaches that reach's
@@ -291,12 +311,10 @@ Then:
     it, and the DEM has no way between the two lows that climbs less than 40 m,
     the line is burned from one low to the other, falling evenly between them.
     Both lows must be where the line runs level, the cell above the first and the
-    cell below the second within 1 m of it: the burn starts on the river above
+    cell below the second no steeper from it than 1 m in 30 m: the burn starts on the river above
     the dam, not in a pit, and runs on past any hump left at the dam's foot.
     A smaller rise is left: lines on hillsides and in towns cross ridges,
     quarries and buried channels that high.
-* Streams without a drainage area (`area_km2_field` or `area_m2_field`) are
-    left as they are.
 
 The log says how many reaches moved, and the relocated network is saved as
 `StrmShp_relocated` in the `STRM` folder, next to the original

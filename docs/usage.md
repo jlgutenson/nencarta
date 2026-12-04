@@ -167,7 +167,11 @@ without running them.
 
 When a flow file has several flows per reach, such as a forecast's median,
 minimum and maximum, the flood extent map gives the percentage of them that
-flood each cell; with a single flow, a flooded cell is 100.
+flood each cell; with a single flow, a flooded cell is 100. With
+`Model_Type: Stochastic` in `curve2flood_args`, each flow is mapped many
+times, perturbed, in a run of its own, and its extent map gives the percentage
+of those simulations that flood each cell (see
+[Stochastic flood maps](configuration.md#stochastic-flood-maps)).
 
 GEOGLOWS covers the world. The National Water Model covers the United States,
 with `NWM_short_range`, `NWM_medium_range` and `NWM_long_range` forecasts.

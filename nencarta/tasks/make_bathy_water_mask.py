@@ -68,14 +68,20 @@ def dem_channel(dem_raster: Raster | gdal.Dataset, dem: np.ndarray, valid: np.nd
                          flat_water=flat_water, channel=channel)
 
 
+# How much farther than twice the nearest stream cell's distance the river's level beside a cell is looked for (see
+# near_the_rivers_level)
+NEAR_LEVEL_MARGIN_M = 150.0
+
+
 def near_the_rivers_level(dem: np.ndarray, streams: np.ndarray, max_rise: float = WATER_MAX_RISE_M,
-                          cells: np.ndarray | None = None) -> np.ndarray:
+                          cells: np.ndarray | None = None, cell_size_m: float | None = None) -> np.ndarray:
     """
     The cells of ``dem`` (before the burn) no more than ``max_rise`` above the river's level beside them, where the
     DEM has the river's water. ``streams`` is the stream raster: each stream cell's reach id (> 0), or True.
 
-    The river's level beside a cell is the lowest of the stream cells within twice as far as the nearest one and 5
-    cells more, each carried up its reach's slope by how far it lies along the river from the nearest one. Not just
+    The river's level beside a cell is the lowest of the stream cells within twice as far as the nearest one and
+    NEAR_LEVEL_MARGIN_M more, each carried up its
+    reach's slope by how far it lies along the river from the nearest one. Not just
     the nearest one's level: a tributary's line can run across a dry bar beside the river. And not the lowest one's
     as it is: down a sloping river the water beside a cell is higher than the river farther down. Land cover's water
     higher than that is ground the DEM shows dry, a bar or a floodplain the imagery caught flooded, and ARC, whose
@@ -113,8 +119,10 @@ def near_the_rivers_level(dem: np.ndarray, streams: np.ndarray, max_rise: float 
     rows, cols, bucket, slope = rows[order], cols[order], bucket[order], slope[order]
     count = np.bincount(bucket, minlength=-(-dem.shape[0] // block) * n_block_cols)
     first = np.concatenate(([0], np.cumsum(count)[:-1]))
+    margin = 5.0 if cell_size_m is None else max(NEAR_LEVEL_MARGIN_M / cell_size_m, 1.0)
     return _near_level(dem.shape[0], ncols, candidates, distance, dem.ravel()[candidates].astype(np.float64), rows,
-                       cols, dem[rows, cols].astype(np.float64), slope, first, count, block, n_block_cols, max_rise)
+                       cols, dem[rows, cols].astype(np.float64), slope, first, count, block, n_block_cols, max_rise,
+                       margin)
 
 
 def _reach_slopes(z: np.ndarray, ids: np.ndarray) -> np.ndarray:
@@ -134,10 +142,11 @@ def _reach_slopes(z: np.ndarray, ids: np.ndarray) -> np.ndarray:
 @njit(cache=True)
 def _near_level(nrows: int, ncols: int, candidates: np.ndarray, distance: np.ndarray, height: np.ndarray,
                 rows: np.ndarray, cols: np.ndarray, z: np.ndarray, slope: np.ndarray, first: np.ndarray,
-                count: np.ndarray, block: int, n_block_cols: int, max_rise: float) -> np.ndarray:
+                count: np.ndarray, block: int, n_block_cols: int, max_rise: float, margin: float) -> np.ndarray:
     """
     near_the_rivers_level for ``candidates`` (flat indices on an ``nrows`` by ``ncols`` grid, each ``distance`` cells
-    from the nearest stream cell and ``height`` high), with the stream cells bucketed in ``block``-cell squares.
+    from the nearest stream cell and ``height`` high), with the stream cells bucketed in ``block``-cell squares, the
+    level looked for within twice that distance and ``margin`` cells more.
 
     A stream cell is never lower than its own height, so a square whose lowest stream cell isn't ``max_rise`` below a
     candidate can't hold a lower level: the squares are searched from big (4 x 4 blocks, 16 x 16, ...) to small,
@@ -166,7 +175,7 @@ def _near_level(nrows: int, ncols: int, candidates: np.ndarray, distance: np.nda
         r = candidates[k] // ncols
         c = candidates[k] % ncols
         d = distance[k]
-        reach = 2.0 * d + 5.0
+        reach = 2.0 * d + margin
         lowest_allowed = height[k] - max_rise
         # Start from the squares at least as big as the reach, at most 3 x 3 of them
         level, size = 0, block
@@ -248,12 +257,16 @@ def water_mask(workspace: Workspace, dem_raster: Raster, streams: np.ndarray, ar
                              flattens_rivers=configs.dem_flattens_rivers).channel
     if ocean is not None:
         water &= ~ocean
+        
     lakes = load_lake_array(workspace, dem_raster)
+    dx, dy = cell_sizes_m(dem_raster.geotransform, dem_raster.projection, dem.shape[0])
+    cell_m = math.sqrt(float(np.median(dx)) * dy)
     if lakes is None:
-        water &= near_the_rivers_level(dem, streams, cells=water)
+        water &= near_the_rivers_level(dem, streams, cells=water, cell_size_m=cell_m)
     else:
         lakes = lakes.reshape(dem.shape)
-        water &= lakes | near_the_rivers_level(dem, streams, cells=water & ~lakes)
+        water &= lakes | near_the_rivers_level(dem, streams, cells=water & ~lakes, cell_size_m=cell_m)
+
     mask = remove_cells_not_connected(water | (streams > 0), streams) > 0
     return one_cell_wide_where_mostly(mask, streams, lakes)
 

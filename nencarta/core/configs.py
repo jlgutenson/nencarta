@@ -16,6 +16,7 @@ from nencarta.core.enumerations import FloodMapMode, Mapper, StreamflowSource
 from nencarta.core.model_args import (
     check_arc_args,
     check_curve2flood_args,
+    check_curve2flood_run,
     check_fldpln_library_args,
     merge_args,
 )
@@ -253,6 +254,36 @@ class NencartaConfig:
         self.uses_depth_power_law: bool = arc.get("coefficient_depth") is not None
         self.flood_waterlc_and_strm_cells: bool = curve2flood.get("flood_waterlc_and_strm_cells", False)
         self.flood_bathy_mask: bool = curve2flood.get("flood_bathy_mask", False)
+        # A stochastic run maps a single flow event many times, so each of a flow file's events gets a run of its own
+        # (tasks.flow_files.split_flow_events)
+        self.stochastic: bool = curve2flood.get("model_type") == "Stochastic"
+        # As Curve2Flood checked them, for validate_flood_map_runs
+        self._curve2flood_settings = curve2flood
+
+    def validate_flood_map_runs(self):
+        """
+        Check curve2flood_args as the flood maps' runs have them, with Curve2Flood's own rules (check_curve2flood_run),
+        so that a setting it would stop at, such as Model_Type Stochastic with LocalFloodOption, stops nencarta before
+        anything runs. Model_Type Stochastic is Curve2Flood's, so not with FloodSpreader.
+        """
+        if self.representative_cross_section_creation:
+            return  # No flood maps
+
+        name = f"Watershed '{self.watershed_name}'"
+        if not self.mapper.is_curve2flood_mapper():
+            if self.stochastic:
+                raise ValueError(f"{name}: Model_Type Stochastic (curve2flood_args) is Curve2Flood's, so it needs one "
+                                 f"of the Curve2Flood mappers, not {self.mapper.value}.")
+            return
+
+        try:
+            check_curve2flood_run(self._curve2flood_settings, self.mapper.value)
+        except ValueError as exc:
+            raise ValueError(f"{name}: {exc}") from None
+
+        if self.stochastic and self.estimate_consequences:
+            LOG.warning(f"{name}: with Model_Type Stochastic the depth maps are the deepest of the simulations, so "
+                        "estimate_consequences estimates the damage of that upper envelope, not of the median flood.")
 
     def warn_if_multiple_primary_dems(self):
         """Warn when both dem and dem_dir are given."""
@@ -532,6 +563,7 @@ class NencartaConfig:
         if not self.representative_cross_section_creation and not self.make_vdt and self.mapper.is_curve2flood_fldpln_mapper():
             raise ValueError(f"Watershed '{self.watershed_name}': the Curve2Flood-FLDPLNpy mapper needs ARC's VDT "
                              "database, so 'make_vdt' must be True.")
+        self.validate_flood_map_runs()
 
     def __repr__(self):
         return f"NencartaConfig(name={self.watershed_name}, output_dir={self.output_dir})"

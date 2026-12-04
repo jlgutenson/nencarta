@@ -10,6 +10,22 @@ from nencarta.tasks.run_models import run_arc_for_initial_floodmap
 from nencarta.workspace import Workspace
 
 
+def _metres_in_cells(dem: Path, metres: float) -> int:
+    """``metres`` in cells of the raster ``dem``, at least one; in FABDEM's cells (about 30 m) without it."""
+    import math
+
+    import numpy as np
+
+    from nencarta.core.raster import Raster
+    from nencarta.tasks.stream_conflation import cell_sizes_m
+
+    if not Path(dem).exists():
+        return max(int(round(metres / 30.0)), 1)  # noqa: RUF046
+    raster = Raster(dem)
+    dx, dy = cell_sizes_m(raster.geotransform, raster.projection, raster.nrows)
+    return max(int(round(metres / math.sqrt(float(np.median(dx)) * dy))), 1)  # noqa: RUF046
+
+
 def make_clean_dem(workspace: Workspace) -> Path:
     """
     Smooth the DEM's stream channels with the DEM cleaner (workspace.DEM_File_Clean). ARC first estimates each
@@ -62,7 +78,9 @@ def make_clean_dem(workspace: Workspace) -> Path:
     OutputID = 'COMID'
     Q_Fraction = 0.10
     TopWidthPlausibleLimit = 600
-    search_dist_perp_cells = 10 # this was 40
+    # How far along the stream from an anchor the cleaner looks for lower flooded cells beside it: 300 m, 10 of
+    # FABDEM's cells (once 40)
+    search_dist_perp_m = 300.0
     FlowFileName = workspace.file_path(workspace.FLOW_Folder, 'Flow_COMID_Q', 'txt')
     _make_flood_flow_file_from_base_max_file(
         reanalysis_flow_file=workspace.DEM_Reanalsyis_FlowFile,
@@ -96,4 +114,4 @@ def make_clean_dem(workspace: Workspace) -> Path:
                                     Q_Fraction,
                                     TopWidthPlausibleLimit, 
                                     workspace.configs.compression, 
-                                    search_dist_perp_cells)
+                                    _metres_in_cells(dem, search_dist_perp_m))

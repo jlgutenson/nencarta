@@ -95,7 +95,11 @@ ARC_ARG_FIELDS = ("Gen_Dir_Dist", "Degree_Manip", "Degree_Interval", "Low_Spot_R
                   "Valley_Dir_Widths", "Valley_Dir_Dist", "Drop_Edge_Sections", "Edge_Margin",
                   "Reach_Average_Curve_File", "VDT_Database_NumIterations")
 CURVE2FLOOD_ARG_FIELDS = ("FLDPLN_Min_Flood_Depth", "Flood_WaterLC_and_STRM_Cells", "Flood_Bathy_Mask", "TW_MultFact",
-                          "TopWidthPlausibleLimit", "Make_Output_GPKG")
+                          "TopWidthPlausibleLimit", "Make_Output_GPKG", "Model_Type", "Stochastic_Simulations",
+                          "Stochastic_Flow_Sigma", "Stochastic_Reach_Sigma", "Stochastic_Seed")
+# Curve2Flood's model types: each flow event mapped once, or the single one many times with its flows perturbed
+MODEL_TYPES = ("Deterministic", "Stochastic")
+STOCHASTIC_ARG_FIELDS = ("Stochastic_Simulations", "Stochastic_Flow_Sigma", "Stochastic_Reach_Sigma", "Stochastic_Seed")
 FLDPLN_LIBRARY_ARG_FIELDS = ("solver", "dh", "iterative_spill", "parallel", "fldmn", "fldmx", "spill_decay",
                              "max_cells_per_segment")
 ARG_FIELDS = {"arc_args": ARC_ARG_FIELDS, "curve2flood_args": CURVE2FLOOD_ARG_FIELDS,
@@ -193,6 +197,11 @@ UNDERLYING_NAMES = {
     "curve2flood_args.Flood_Bathy_Mask": "Flood_Bathy_Mask",
     "curve2flood_args.TW_MultFact": "TW_MultFact",
     "curve2flood_args.TopWidthPlausibleLimit": "TopWidthPlausibleLimit",
+    "curve2flood_args.Model_Type": "Model_Type",
+    "curve2flood_args.Stochastic_Simulations": "Stochastic_Simulations",
+    "curve2flood_args.Stochastic_Flow_Sigma": "Stochastic_Flow_Sigma",
+    "curve2flood_args.Stochastic_Reach_Sigma": "Stochastic_Reach_Sigma",
+    "curve2flood_args.Stochastic_Seed": "Stochastic_Seed",
     "curve2flood_args": "curve2flood_args",
     "make_depth_maps": "OutDEP",
     "make_velocity_maps": "OutVEL",
@@ -1580,6 +1589,20 @@ class FloodSimulationGUI(QMainWindow):
                       tooltip="Multiplies every top width (TW_MultFact).")
         self._add_arg(group, "curve2flood_args", "TopWidthPlausibleLimit", "Widest top width believed (m)", "float",
                       tooltip="TopWidthPlausibleLimit.")
+        self._add_arg(group, "curve2flood_args", "Model_Type", "Model type", "text", items=MODEL_TYPES,
+                      tooltip="Deterministic maps each flow event once. Stochastic maps each one many times, its "
+                              "flows perturbed, and the flood extent map gives the percentage of the simulations "
+                              "that flood each cell; the depth, WSE and velocity maps are their largest.")
+        self._add_arg(group, "curve2flood_args", "Stochastic_Simulations", "Simulations of each flow event", "int",
+                      tooltip="1 to 655.")
+        self._add_arg(group, "curve2flood_args", "Stochastic_Flow_Sigma", "Flow error shared by every reach (sigma)",
+                      "float", tooltip="The standard deviation of the log of the factor every reach's flow is "
+                                       "multiplied by in a simulation.")
+        self._add_arg(group, "curve2flood_args", "Stochastic_Reach_Sigma", "Each reach's own error (sigma)", "float",
+                      tooltip="The standard deviation of the log of each reach's own factor: its rating curves' "
+                              "error.")
+        self._add_arg(group, "curve2flood_args", "Stochastic_Seed", "Random seed", "int",
+                      tooltip="The same seed gives the same maps.")
         self._add_arg_table(group, "curve2flood_args", "More Curve2Flood settings",
                             "Other Curve2Flood settings for the flood maps, by their keys in its input file (see "
                             "Curve2Flood's docs).")
@@ -1592,6 +1615,9 @@ class FloodSimulationGUI(QMainWindow):
                        "fldpln_library_args.iterative_spill", "fldpln_library_args.fldmn")
         self.show_when(lambda: fldpln() and solver() == "exact", "fldpln_library_args.max_cells_per_segment")
         self.show_when(lambda: not fldpln(), "curve2flood_args.TW_MultFact", "curve2flood_args.TopWidthPlausibleLimit")
+        stochastic = [f"curve2flood_args.{arg}" for arg in STOCHASTIC_ARG_FIELDS]
+        self.show_when(self._is_stochastic, *stochastic)
+        self._indent(*stochastic)
         self._indent("use_parquet", "fldpln_library_args.solver", "fldpln_library_args.dh",
                      "fldpln_library_args.iterative_spill", "fldpln_library_args.parallel", "fldpln_library_args.fldmn",
                      "curve2flood_args.FLDPLN_Min_Flood_Depth", "fldpln_library_args.fldmx",
@@ -1678,6 +1704,9 @@ class FloodSimulationGUI(QMainWindow):
 
     def _is_fldpln(self):
         return self.input_fields["mapper"].currentText() == Mapper.CURVE2FLOOD_FLDPLNPY.value
+
+    def _is_stochastic(self):
+        return self.arg_fields[("curve2flood_args", "Model_Type")][0].currentText() == "Stochastic"
 
     def _floodmap_mode(self):
         return FLOODMAP_MODE_LABELS.get(self.input_fields["floodmap_mode"].currentText())

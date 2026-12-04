@@ -40,11 +40,13 @@ from nencarta.tasks.move_streams import (
     fill_and_flow_directions,
     fill_depressions,
     load_ocean_array,
+    relocate_misplaced_streams,
     restore_unfollowed_burns,
     routing_dem,
     smooth_burned_dem,
 )
 from nencarta.tasks.stream_conflation import D8_OFFSETS
+from nencarta.tasks.stream_relocation import WHOLE_LINE_COLUMN
 from nencarta.workspace import Workspace
 
 CELL = 30.0
@@ -185,6 +187,48 @@ def test_a_line_whose_vertices_skip_a_cell_burns_the_cells_between_them():
     inverse = gdal.InvGeoTransform((0.0, 1.0, 0.0, 5.0, 0.0, -1.0))
     _burn_linestring(dem, streams, coords, 1, tuple(inverse), 2, 0, np.inf, -9999.0, np.ones(dem.shape[0]), 1.0)
     assert (dem[2, :11] <= 10).all()
+
+
+@pytest.mark.parametrize("whole_line", [True, False])
+def test_a_line_relocation_vouches_for_burns_through_a_road_between_far_vertices(whole_line):
+    # Burned only up to 3 cells between vertices, an NHDPlus line, its vertices some 80 m apart, left a road across
+    # the channel between two of them standing, and filling turned the channel above it into a pool metres deep. A line
+    # relocation vouches for (whole_line) is burned all along; another only between vertices up to MAX_BURN_GAP_M
+    # apart, so that one off its river doesn't carry the river off. Here the vertices are 160 m and 130 m apart.
+    dem = np.full((5, 30), 15.0)
+    dem[2, :] = 10.0
+    dem[2, 8] = 20.0  # a road across the channel, between the vertices at columns 0 and 16
+    streams = np.zeros(dem.shape, np.int32)
+    streams[2, :] = 1
+    coords = np.array([(col + 0.5, 2.5) for col in (0, 16, 29)])
+    inverse = gdal.InvGeoTransform((0.0, 1.0, 0.0, 5.0, 0.0, -1.0))
+    _burn_linestring(dem, streams, coords, 1, tuple(inverse), 2, 0, np.inf, -9999.0, np.full(dem.shape[0], 10.0),
+                     10.0, whole_line)
+    if whole_line:
+        assert (dem[2, :] <= 10).all(), dem[2]
+    else:
+        assert dem[2, 8] == 20.0
+
+
+def test_a_line_that_leaves_the_dem_is_not_burned_straight_across_where_it_left():
+    # Between two vertices on the DEM with one off it between them, the straight line isn't the line's: it is
+    # left alone, however near they are, even on a line burned all along. Between vertices with none off the DEM,
+    # the line is burned all the way.
+    dem = np.full((9, 20), 15.3)
+    dem[6:9, 8:13] = -9999.0  # off the DEM
+    vertices = [(2, 1), (2, 5), (7, 10), (2, 15), (2, 18)]  # the third is off the DEM
+    # The line's cells on the DEM, as the burn's stream raster has them
+    streams = np.zeros(dem.shape, np.int32)
+    streams[2, 1:6] = streams[2, 15:19] = 1
+    for row, col in [(3, 6), (4, 7), (5, 8), (5, 12), (4, 13), (3, 14)]:
+        streams[row, col] = 1
+    coords = np.array([(col + 0.5, 9 - row - 0.5) for row, col in vertices])
+    inverse = gdal.InvGeoTransform((0.0, 1.0, 0.0, 9.0, 0.0, -1.0))
+    _burn_linestring(dem, streams, coords, 1, tuple(inverse), 2, 1, np.inf, -9999.0, np.ones(dem.shape[0]), 1.0,
+                     True)
+    assert np.allclose(dem[2, 1:6], 15.0)  # burned: from (2, 1) to (2, 5), the line runs straight
+    assert np.allclose(dem[2, 6:15], 15.3)  # left: the line left the DEM between (2, 5) and (2, 15)
+    assert np.allclose(dem[2, 15:19], 15.0)
 
 
 def chain_on_flat_water(reaches=8, length=10, water=141.2):
@@ -990,6 +1034,39 @@ def test_a_reach_drawn_off_its_river_is_burned_where_the_dem_has_the_river(reloc
         assert not workspace.relocated_StrmShp.exists()
         assert set(streams.LINKNO) == {21, 22, 23}
         assert rows_of_22 == {30}
+
+
+@pytest.mark.parametrize("pond", [False, True])
+def test_relocation_vouches_for_the_lines_it_moves_or_finds_on_a_channel(pond, workspace_tmp):
+    # Reach 22 is drawn on the valley side; 21 and 23 on the river. As the DEM is, 22 moves onto the river, and the
+    # burn may cut all three all along. With the valley floor around reach 22 barely above the river's level, up past
+    # its line and a few columns past its ends (a millimetre a row, so not level water either), the river looks no
+    # deeper than the ground beside it and the line runs no higher: 22 stays where it is drawn, off any channel, and
+    # the burn mustn't cut it all along: it would carry the river away across that ground (see
+    # test_the_water_mask_is_the_moved_streams_and_the_land_covers_water)
+    workspace = misplaced_watershed(workspace_tmp, relocate=True)
+    if pond:
+        dem = Raster(workspace.assigned_dem).read_array()
+        dem[20:41, 35:86] = dem[30, 35:86] + 0.001 * np.abs(np.arange(20, 41) - 30)[:, None]
+        write_raster(workspace.assigned_dem, dem, nodata=-9999.0)
+    dem_raster = Raster(workspace.assigned_dem)
+    lines = gpd.read_file(workspace.DEM_StrmShp).to_crs(dem_raster.projection)
+    relocated = relocate_misplaced_streams(workspace, lines, dem_raster)
+
+    assert dict(zip(relocated.LINKNO, relocated[WHOLE_LINE_COLUMN])) == {21: True, 22: not pond, 23: True}
+    if workspace.relocated_StrmShp.exists():
+        assert WHOLE_LINE_COLUMN not in gpd.read_file(workspace.relocated_StrmShp).columns
+
+
+def test_relocation_asked_for_on_lines_without_a_drainage_area_is_an_error(workspace_tmp):
+    # Skipped with a warning in the log, relocation left misplaced lines to be burned where the source draws them,
+    # and nothing a run's results showed said so: NHDPlus lines have their areas as TotDASqKM, not the GEOGLOWS names
+    workspace = misplaced_watershed(workspace_tmp, relocate=True)
+    streams = gpd.read_file(workspace.DEM_StrmShp).drop(columns="DSContArea").assign(TotDASqKM=1.0)
+    streams.to_file(workspace.DEM_StrmShp)
+    with pytest.raises(ValueError, match="relocate_misplaced_streams needs each reach's drainage area") as error:
+        burn_streams_and_move_streams(workspace)
+    assert "TotDASqKM" in str(error.value)  # named as a column that looks like an area
 
 
 def test_a_line_burned_where_no_moved_stream_runs_is_put_back(workspace_tmp, caplog):

@@ -43,12 +43,17 @@ from nencarta.tasks.channel_detection import (
     within_distance,
 )
 from nencarta.tasks.stream_conflation import (
+    EDGE_OFFSET_M,
     FlowNetwork,
     SourceNetwork,
+    _cells,
     _inflow_cells,
     _sample_lines,
     prepare_source_network,
 )
+
+# Whether the burn may cut each reach's line all along
+WHOLE_LINE_COLUMN = "__burn_whole_line"
 
 
 @dataclass
@@ -69,25 +74,47 @@ class RelocationSettings:
     plateau: float = 0.8
     # Only where the DEM shows a channel: a reach moves only where at least min_channel_share of its path's cells are
     # channel cells, and min_channel_gain more of them than of its line's. A channel cell is on the water the DEM
-    # flattens near the lines' level (see channel_detection), or, off ground the
-    # fill raised, at least channel_depth_m below both the cells channel_reach_cells away along a row, column or
-    # diagonal. Across flats the filled DEM's D8 paths are arbitrary.
+    # flattens near the lines' level (see channel_detection), or, on the filled DEM the D8 paths run on, at least
+    # channel_depth_m below both the cells as far away as the reach's river is expected to be wide along a row, column
+    # or diagonal: width_per_sqrt_km2 metres per square root of its drainage area (km2), as channel_detection expects
+    # it, so that from anywhere on its bed they reach past its banks; and at least min_channel_reach_cells away, the
+    # fewest a DEM shows a channel across. Across a flat the fill leaves wider than that, the D8 paths are arbitrary,
+    # and it shows no channel; along a channel whose bed the DEM leaves pitted (a lidar DEM's water and riffles) the
+    # fill raises the pits, but the filled bed still lies below its banks.
     min_channel_share: float = 0.5
     min_channel_gain: float = 0.2
-    # A line on its river but for a short cut across the neck of a bend dilutes that comparison, so a reach also moves
-    # where its path, following the bend, is at least bend_length_ratio times as long as the stretch of line it stands
-    # for, and over just the cells where its line and path are more than 1.5 cells apart (at least 5 of each), the
-    # path's share of channel cells is at least bend_channel_gain more than the line's. None: never.
-    bend_channel_gain: float | None = 0.4
-    bend_length_ratio: float = 1.1
+    # A line on its river but where it strays off it -- a short cut across the neck of a bend, a stretch up the bank --
+    # dilutes that comparison, so a reach also moves on how its line and path compare over just the cells where they
+    # are more than 1.5 cells apart (at least min_apart_m of each, and 5 cells); whatever the rest of the path runs on,
+    # the line runs on it too. Where at least min_channel_share of the path's are channel cells, it moves where
+    # apart_channel_gain more of them are than of the line's, or where the line runs channel_depth_m or more above the
+    # path (see _line_above): as deep as a channel is cut, the path on its bed and the line up its side. Looked at as
+    # far as a wide river is wide, the side can show as channel too, but no more of it than of the bed: where more of
+    # the line's cells are channel than the path's, the line is in a channel of its own, a meander the path cuts the
+    # neck of or another branch, and a few metres of height between them on a coarse DEM don't say which carries the
+    # river. Elsewhere, where the DEM shows no channel for either, it moves only where
+    # the path runs through a pond the line stays out of and the line runs meander_max_rise_m or more above the path:
+    # up a bank or a valley side, while D8 carries the river along the pond's floor. A pond: at least min_pond_share
+    # of the path's cells the fill raised channel_depth_m or more, and less than that share of the line's. Where the
+    # line crosses the same filled ground, the DEM can't say where in it the river runs: its heights there are a
+    # depression's floor or the DEM's noise. On height alone, the line would
+    # move off its river. A line on ground the fill didn't raise (less than min_pond_share of its cells) that runs
+    # clear_rise_m or more above the path is up a valley side wherever the path runs: further than a DEM's errors
+    # reach.
+    apart_channel_gain: float | None = 0.4
+    min_apart_m: float = 50.0
     channel_depth_m: float = 0.3
-    channel_reach_cells: int = 2
+    min_pond_share: float = 0.5
+    clear_rise_m: float = 7.5
+    width_per_sqrt_km2: float = 1.1
+    min_channel_reach_cells: int = 2
     # Protect meanders: a reach keeps its line where its path is shorter than this share of the stretch of line it
     # stands for (between where the path's ends are nearest the line): D8 cuts meanders across what the fill leveled,
     # while a D8 path following the same course is up to 8% longer than it. Unless the line runs a median of
-    # meander_max_rise_m or more above its path (each of its vertices against the nearest path cell, on the DEM before
-    # filling): a line up a bank or a valley side and back is longer than the river without meandering, while
-    # meanders run on the floodplain, as low as a path cutting across them.
+    # meander_max_rise_m or more above its path, all along or over a stretch of it off the path (each of its vertices
+    # against the nearest path cell, on the DEM before filling; see _line_above): a line up a bank or a valley side and
+    # back, or over a spur, is longer than the river without meandering, while meanders run on the floodplain, as low
+    # as a path cutting across them.
     min_length_ratio: float = 0.9
     meander_max_rise_m: float = 1.5
     # A moved reach is carried down D8 onto the line of the reach it flows into. Where that line is drawn a cell or
@@ -98,10 +125,12 @@ class RelocationSettings:
     junction_m: float = 150.0
     # Where the DEM under a line rises dam_height_m or more and comes back down within max_dam_reaches reaches,
     # with no way round less high, the DEM dams the river, and the line is burned through (see breach_dammed_rivers):
-    # from a low with the cell above it within dam_end_step_m of it, to one with the cell below it so
+    # from a low with the cell above it within dam_end_step_m in dam_end_step_over_m of it, to one with the cell below
+    # it so.
     dam_height_m: float = 40.0
     max_dam_reaches: int = 5
     dam_end_step_m: float = 1.0
+    dam_end_step_over_m: float = 30.0
     # A river flowing in across the domain's edge takes in its water where its D8 path follows its course at least
     # min_inflow_run_m before leaving the domain, looked for down at most max_course_m of it (see _inflow_entries)
     min_inflow_run_m: float = 1000.0
@@ -126,7 +155,8 @@ def relocate_misplaced_reaches(
     ``dem`` (before filling; in ``source_gdf``'s CRS), whose D8 pointers are ``flowdir`` (see
     stream_conflation.D8_OFFSETS) and whose filled heights are ``filled``. ``area_col`` is the drainage area (km2) at
     each reach's outlet. Rows keep every column and their drawing direction; a moved reach in several parts becomes the
-    path of its main stem, and a reach running off the DEM keeps its line there.
+    path of its main stem, and a reach running off the DEM keeps its line there. Adds WHOLE_LINE_COLUMN, whether the
+    burn may cut the reach's line all along.
     """
     settings = settings or RelocationSettings()
     if source_gdf.empty:
@@ -158,7 +188,7 @@ class _Relocation:
         Z = np.asarray(filled, np.float64)
         self.Z = Z if np.isnan(Z[~self.valid]).all() else np.where(self.valid, Z, np.nan)
         # A single-precision DEM is kept as it is rather than copied into double precision; what is worked out from it is
-        # worked out in double precision all the same (see _channel_cells, _line_above)
+        # worked out in double precision all the same (see _flat_water, _line_above)
         raw = np.asarray(dem)
         self.raw = raw if raw.dtype == np.float32 else np.asarray(raw, np.float64)
         self._turn_lone_reaches_downhill()
@@ -267,12 +297,22 @@ class _Relocation:
 
         self.off_channel = self.shortcut = 0
         voted = dict(self.paths)
-        channel = self._channel_cells()
+        self.reach_area = area
+        self.water = self._flat_water()
+        self.z_valid = self.valid & np.isfinite(self.Z)
+        # Whether the DEM shows a channel along each reach's own line, as along a path a reach moves onto: the burn
+        # cuts such a line all along, but only near the vertices of one it can't trust (see result)
+        self.line_on_channel = np.zeros(source.ids.size, bool)
+        for x in range(source.ids.size):
+            h = self._line(x)
+            if len(h):
+                self.line_on_channel[x] = self._on_channel(x, np.unique(self._cells(h))).mean() >= s.min_channel_share
+
         for x in list(self.paths):
             line_cells = np.unique(self._cells(self._line(x)))
-            on_path, on_line = channel[self.paths[x]].mean(), channel[line_cells].mean()
-            if on_path < s.min_channel_share or (on_path < on_line + s.min_channel_gain
-                                                 and not self._follows_a_bend(x, line_cells, channel)):
+            on_path, on_line = self._on_channel(x, self.paths[x]).mean(), self._on_channel(x, line_cells).mean()
+            along_a_channel = on_path >= s.min_channel_share and on_path >= on_line + s.min_channel_gain
+            if not along_a_channel and not self._strays_off_its_river(x):
                 del self.paths[x]
                 self.off_channel += 1
             elif self._length_ratio(x) < s.min_length_ratio and self._line_above(x) < s.meander_max_rise_m:
@@ -520,8 +560,18 @@ class _Relocation:
 
         return np.concatenate((np.asarray(extra[::-1], np.int64), cells)) if extra else cells
 
-    def _channel_cells(self) -> np.ndarray:
-        """A flat mask of the cells the DEM shows a channel on (see RelocationSettings.min_channel_share)."""
+    def _on_channel(self, x: int, cells: np.ndarray) -> np.ndarray:
+        """Whether each of ``cells`` (flat indices) is a channel cell to reach x, on its river's flat water or cut into
+        the filled DEM as deep as its river would be (see RelocationSettings.min_channel_share)."""
+        s = self.settings
+        width = s.width_per_sqrt_km2 * np.sqrt(max(float(self.reach_area[x]), 0.0))
+        k = max(s.min_channel_reach_cells, int(np.ceil(width / self.R)))
+        cells = np.asarray(cells, np.int64)
+        return self.water[cells] | _incised_at(self.Z, self.z_valid, cells, k, s.channel_depth_m)
+
+    def _flat_water(self) -> np.ndarray:
+        """A flat mask of the water the DEM flattens near the lines' level (see
+        RelocationSettings.min_channel_share)."""
         s, raw = self.settings, self.raw
         valid = self.valid & np.isfinite(raw)
         # The water the DEM flattens near the lines' level, which needn't touch a line that is off its river, so as far
@@ -537,23 +587,44 @@ class _Relocation:
                               channel=False, double=True).flat_water
         del lines
 
-        return (water | _incised(raw, self.Z, valid, s.channel_reach_cells, s.channel_depth_m)).ravel()
+        return water.ravel()
 
-    def _follows_a_bend(self, x: int, line_cells: np.ndarray, channel: np.ndarray) -> bool:
-        """Whether reach x's path follows a bend its line cuts across (see RelocationSettings.bend_channel_gain): longer
-        than the line, and where they are more than 1.5 cells apart, along clearly more channel."""
+    def _strays_off_its_river(self, x: int) -> bool:
+        """Whether, where reach x's line and path are more than 1.5 cells apart, the path runs along a channel and the
+        line clearly doesn't or runs above it, or through a pond the line runs well above (see
+        RelocationSettings.apart_channel_gain). Only along the stretch of line the path stands for (see
+        _line_beside_path)."""
         s = self.settings
-        if s.bend_channel_gain is None or len(line_cells) == 0 or self._length_ratio(x) < s.bend_length_ratio:
+        line_cells = np.unique(self._cells(self._line_beside_path(x)))
+        # A path standing for no more than a few cells of its line, as near where the line runs off the DEM, is beside
+        # no stretch of it
+        if s.apart_channel_gain is None or len(line_cells) == 0 or not np.isfinite(self._length_ratio(x)):
             return False
-        
+
         path_cells = np.unique(self.paths[x])
         line_xy, path_xy = self._centres(line_cells), self._centres(path_cells)
         line_off = line_cells[cKDTree(path_xy).query(line_xy)[0] > 1.5 * self.R]
         path_off = path_cells[cKDTree(line_xy).query(path_xy)[0] > 1.5 * self.R]
-        if len(line_off) < 5 or len(path_off) < 5:
+        fewest = self._fewest_apart()
+        if len(line_off) < fewest or len(path_off) < fewest:
             return False
         
-        return channel[path_off].mean() >= channel[line_off].mean() + s.bend_channel_gain
+        on_path = self._on_channel(x, path_off).mean()
+        rise = self._line_above(x)
+        if on_path >= s.min_channel_share:
+            on_line = self._on_channel(x, line_off).mean()
+            return on_path >= on_line + s.apart_channel_gain or (rise >= s.channel_depth_m and on_path >= on_line)
+
+        if self._raised(line_off).mean() >= s.min_pond_share:
+            return False
+
+        through_a_pond = self._raised(path_off).mean() >= s.min_pond_share
+        return rise >= s.clear_rise_m or (through_a_pond and rise >= s.meander_max_rise_m)
+
+    def _raised(self, cells: np.ndarray) -> np.ndarray:
+        """Whether the fill raised each of ``cells`` (flat indices) channel_depth_m or more."""
+        cells = np.asarray(cells, np.int64)
+        return (self.Z.ravel()[cells].astype(np.float64) - self.raw.ravel()[cells]) >= self.settings.channel_depth_m
 
     def _length_ratio(self, x: int) -> float:
         """Reach x's path length over the length of the stretch of its line between where the path's ends are nearest
@@ -570,17 +641,45 @@ class _Relocation:
         
         return float(np.hypot(*np.diff(centres, axis=0).T).sum()) / stretch
 
-    def _line_above(self, x: int) -> float:
-        """How far reach x's line runs above its path on the DEM before filling: the median, over the line's vertices,
-        of their height above the nearest path cell."""
+    def _fewest_apart(self) -> int:
+        """How many cells, or vertices about a cell apart, a line and its path have to be apart over at least to be
+        compared there (see RelocationSettings.min_apart_m): at least 5, the fewest to judge by."""
+        return max(5, int(round(self.settings.min_apart_m / self.R)))  # noqa: RUF046
+
+    def _line_beside_path(self, x: int) -> np.ndarray:
+        """
+        Reach x's line (see _line) between where its path's ends are nearest it: the stretch of line the path stands
+        for. Above the path's head the line can run on up its river, where the path doesn't go: there it is higher
+        than the path, and off it, for being upstream of it, not off its river.
+        """
         h = self._line(x)
+        if len(h) < 2:
+            return h
+
+        along = np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(h, axis=0).T))))
+        line = shapely.LineString(h)
+        a, b = sorted(line.project(shapely.Point(p)) for p in self._centres(self.paths[x][[0, -1]]))
+        return h[(along >= a - self.R) & (along <= b + self.R)]
+
+    def _line_above(self, x: int) -> float:
+        """How far reach x's line runs above its path on the DEM before filling: the median, over the line's vertices
+        beside the path (see _line_beside_path), of their height above the nearest path cell, all along or over a
+        stretch more than 1.5 cells off the path (at least min_apart_m long, and 5 vertices), whichever is most. A line
+        over a spur its river winds round runs high above it there, though on the river elsewhere. Before filling: where
+        D8 carries the river through a pond the fill leveled, the river runs along the pond's floor, not its brim."""
+        h = self._line_beside_path(x)
         if len(h) == 0:
             return 0.0
-        
+
         raw = self.raw.ravel()
-        nearest = cKDTree(self._centres(self.paths[x])).query(h)[1]
+        distance, nearest = cKDTree(self._centres(self.paths[x])).query(h)
         above = raw[self._cells(h)].astype(np.float64) - raw[self.paths[x][nearest]]
-        return float(np.nanmedian(above)) if np.isfinite(above).any() else 0.0
+        stretches = [(0, len(h))]
+        apart = np.concatenate(([0], (distance > 1.5 * self.R).astype(np.int8), [0]))
+        edges = np.flatnonzero(np.diff(apart))
+        stretches += [(a, b) for a, b in zip(edges[::2], edges[1::2]) if b - a >= self._fewest_apart()]
+        medians = [np.nanmedian(above[a:b]) for a, b in stretches if np.isfinite(above[a:b]).any()]
+        return float(max(medians)) if medians else 0.0
 
     def _cells_of(self, x: int) -> np.ndarray:
         """The cells under reach x's new line, or its own where it keeps it."""
@@ -591,8 +690,15 @@ class _Relocation:
         position = {int(i): x for x, i in enumerate(self.source.ids)}
         ids = pd.to_numeric(out[self.id_col], errors="coerce").to_numpy()
         geometry = out.geometry.to_numpy().copy()
+        # The lines the burn may cut all along: moved onto their D8 paths, or kept where the DEM shows a channel along
+        # them. A line kept where it shows none may be off its river all the same, the DEM too flat there to tell,
+        # and cut all along it would carry the river off (see move_streams._line_cells)
+        whole_line = np.zeros(len(out), bool)
         for row, rid in enumerate(ids):
             x = position.get(int(rid)) if np.isfinite(rid) else None
+            if x is not None:
+                whole_line[row] = x in self.paths or bool(self.line_on_channel[x])
+
             if x is None or (x not in self.paths and x not in self.tails):
                 continue
 
@@ -617,35 +723,36 @@ class _Relocation:
             geometry[row] = shapely.LineString(xy)
 
         out[out.geometry.name] = geometry
+        out[WHOLE_LINE_COLUMN] = whole_line
         return out
 
 
 @njit(cache=True)
-def _incised(raw: np.ndarray, filled: np.ndarray, valid: np.ndarray, k: int, depth: float) -> np.ndarray:
+def _incised_at(z: np.ndarray, valid: np.ndarray, cells: np.ndarray, k: int, depth: float) -> np.ndarray:
     """
-    The ``valid`` cells of ``raw`` at least ``depth`` below both the cells ``k`` away along a row, a column or a
-    diagonal (a cell off the grid or off ``valid`` counting as infinitely high), but for those the fill raised:
-    ``filled`` more than 5 cm above ``raw``.
+    Whether each of ``cells`` (flat indices into ``z``) is ``valid`` and at least ``depth`` below both the cells ``k``
+    away along a row, a column or a diagonal (a cell off the grid or off ``valid`` counting as infinitely high).
     """
-    nrows, ncols = raw.shape
-    out = np.zeros((nrows, ncols), np.bool_)
-    for r in range(nrows):
-        for c in range(ncols):
-            if not valid[r, c] or filled[r, c] - raw[r, c] > 0.05:
-                continue
+    nrows, ncols = z.shape
+    out = np.zeros(cells.size, np.bool_)
+    for i in range(cells.size):
+        r = cells[i] // ncols
+        c = cells[i] - r * ncols
+        if not valid[r, c]:
+            continue
 
-            for d_row, d_col in ((0, 1), (1, 0), (1, 1), (1, -1)):
-                ahead, behind = np.inf, np.inf
-                r1, c1, r2, c2 = r + d_row * k, c + d_col * k, r - d_row * k, c - d_col * k
-                if 0 <= r1 < nrows and 0 <= c1 < ncols and valid[r1, c1]:
-                    ahead = raw[r1, c1]
+        for d_row, d_col in ((0, 1), (1, 0), (1, 1), (1, -1)):
+            ahead, behind = np.inf, np.inf
+            r1, c1, r2, c2 = r + d_row * k, c + d_col * k, r - d_row * k, c - d_col * k
+            if 0 <= r1 < nrows and 0 <= c1 < ncols and valid[r1, c1]:
+                ahead = z[r1, c1]
 
-                if 0 <= r2 < nrows and 0 <= c2 < ncols and valid[r2, c2]:
-                    behind = raw[r2, c2]
+            if 0 <= r2 < nrows and 0 <= c2 < ncols and valid[r2, c2]:
+                behind = z[r2, c2]
 
-                if raw[r, c] <= min(ahead, behind) - depth:
-                    out[r, c] = True
-                    break
+            if z[r, c] <= min(ahead, behind) - depth:
+                out[i] = True
+                break
 
     return out
 
@@ -742,7 +849,8 @@ def breach_dammed_rivers(
     the valley above floods up to its lowest outlet, which can be some other way than down the river, and then no
     flow path below drains the river. Followed downstream, the DEM under the line rises from a low to dam_height_m or
     more above it, and comes back down to it, within max_dam_reaches reaches. At both lows the line runs on level, the
-    cell above the first and the cell below the second within dam_end_step_m: so the burn starts on the river above
+    cell above the first and the cell below the second within dam_end_step_m in dam_end_step_over_m (its samples are
+    about a cell apart): so the burn starts on the river above
     the dam, not out of a pit, and ends on it below, past any hump left at the dam's foot. Unless the DEM has a way
     between the two lows that climbs less than dam_height_m -- the river may run there, off its line -- the line is
     burned from one low to the other, falling evenly between them.
@@ -768,7 +876,8 @@ def breach_dammed_rivers(
 
     reach, low, end_reach, end, _ = _rises_and_falls(heights, cell_of_sample, offsets, source.ds, in_domain,
                                                         settings.max_dam_reaches, settings.dam_height_m,
-                                                        settings.dam_end_step_m)
+                                                        settings.dam_end_step_m * flow.cell_size_m
+                                                        / settings.dam_end_step_over_m)
     if reach.size == 0:
         return None, []
     
@@ -1020,7 +1129,7 @@ def _inflow_entries(entering: np.ndarray, entry_cells: np.ndarray, inflow: np.nd
             # It comes in at its river, a cell or two beside where its line crosses the edge (see _river_at_edge)
             row, col = divmod(first, flow.ncols)
             rows, cols = np.divmod(course, flow.ncols)
-            near = np.flatnonzero(np.maximum(np.abs(rows - row), np.abs(cols - col)) <= 2)
+            near = np.flatnonzero(np.maximum(np.abs(rows - row), np.abs(cols - col)) <= _cells(flow, EDGE_OFFSET_M))
             if near.size:
                 course = np.insert(course, near[0], first)
                 at = near[:1]

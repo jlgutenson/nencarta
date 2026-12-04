@@ -1,5 +1,6 @@
 import io
 from pathlib import Path
+from typing import NamedTuple
 
 import pyarrow.parquet as pq
 import pyogrio
@@ -13,6 +14,13 @@ from nencarta.workspace import Workspace
 
 # ARC's drainage-area power law keys, which nencarta gives their field (see _drainage_area_power_laws)
 _POWER_LAW_KEYS = ("coefficient_width", "exponent_width", "coefficient_depth", "exponent_depth")
+
+
+class FlowEvent(NamedTuple):
+    """One flow event of a flow file, mapped on its own (see tasks.flow_files.split_flow_events): its name in the
+    flood maps' names, and the file of its flows alone."""
+    name: str
+    flow_file: Path
 
 
 def _arc_inputs(dem: Path,
@@ -336,10 +344,11 @@ def define_mapper_bathymetry_config(workspace: Workspace) -> Path | None:
     })
     return workspace.Mapper_FileName_Bathy
 
-def define_mapper_configs(workspace: Workspace, flow_file: Path) -> Path:
+def define_mapper_configs(workspace: Workspace, flow_file: Path, event: FlowEvent | None = None) -> Path:
     """
     Write the flood mapper's config for one flow file: a forecast, a user flow file or a return period. Its flood
-    maps are named after the flows.
+    maps are named after the flows. With ``event``, it maps that one of the flow file's events, from the event's own
+    file, and the config and the flood maps are named after it too (see tasks.flow_files.split_flow_events).
     """
     workspace.flood_folder.mkdir(parents=True, exist_ok=True)
     
@@ -365,7 +374,7 @@ def define_mapper_configs(workspace: Workspace, flow_file: Path) -> Path:
         params["Print_Curve_File"] = workspace.Curve_File_Bathy
     
     params["# Mapper Input Data"] = ""
-    params["Comid_Flow_File"] = flow_file
+    params["Comid_Flow_File"] = flow_file if event is None else event.flow_file
     params["mapper"] = configs.mapper
     if configs.mapper.is_curve2flood_fldpln_mapper():
         params.update(_fldpln_inputs(workspace))
@@ -378,15 +387,18 @@ def define_mapper_configs(workspace: Workspace, flow_file: Path) -> Path:
     if configs.flood_bathy_mask:
         params["BathyWaterMask"] = workspace.bathy_water_mask
 
+    # An event's flood maps and config are named after it too
+    event_name = "" if event is None else f"_{event.name}"
     if configs.floodmap_mode == FloodMapMode.FORECAST:
         if configs.forensic_forecast_date:
             postfix = forecast_postfix(configs, configs.forensic_forecast_date, configs.forensic_forecast_hour)
         else:
             postfix = forecast_postfix(configs, configs.forecastdate, configs.forecasthour)
-        config_path = workspace.file_path(workspace.ARC_Folder, 'ARC_Input_FloodForecast', config_ext, 'source',
-                                          legacy=f"{configs.streamflow_source.file_prefix}_ARC_Input_{workspace.FileName}_FloodForecast.{config_ext}")
+        postfix += event_name
+        config_path = workspace.file_path(workspace.ARC_Folder, 'ARC_Input_FloodForecast', config_ext, 'source', suffix=event_name,
+                                          legacy=f"{configs.streamflow_source.file_prefix}_ARC_Input_{workspace.FileName}_FloodForecast{event_name}.{config_ext}")
     elif configs.floodmap_mode == FloodMapMode.USER:
-        postfix = f"_{flow_file.stem}"
+        postfix = f"_{flow_file.stem}{event_name}"
         if not flow_file.exists():
             LOG.error(f"User provided flow file does not exist: {flow_file}")
             raise FileNotFoundError(f"User provided flow file does not exist: {flow_file}")
@@ -395,6 +407,7 @@ def define_mapper_configs(workspace: Workspace, flow_file: Path) -> Path:
     elif configs.floodmap_mode == FloodMapMode.RETURN_PERIOD:
         return_period = next((rp for rp in configs.return_periods if workspace.return_period_flow_file(rp) == Path(flow_file)), None)
         postfix = f"_rp{return_period}" if return_period is not None else f"_{flow_file.stem.rsplit('_')[-1]}"
+        postfix += event_name
         config_path = workspace.file_path(workspace.ARC_Folder, 'ARC_Input', config_ext, 'source', suffix=postfix,
                                           legacy=f"{configs.streamflow_source.file_prefix}_ARC_Input_{workspace.FileName}{postfix}.{config_ext}")
     else:
