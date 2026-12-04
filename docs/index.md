@@ -25,6 +25,8 @@ Structure Inventory.
 * [Installation](installation.md) sets NenCarta up.
 * [Usage](usage.md) runs it, and [Configuration](configuration.md) describes
   every setting.
+* [Kentucky test case](test_case.md) walks through flood mapping and building
+  impacts with downloadable workshop data.
 * [Python API](api.md) runs it from Python.
 * [How it works](methods.md) explains what it does to the streams, how it
   estimates the river bed, and how the flood maps are made.
