@@ -251,6 +251,7 @@ class NencartaConfig:
         self.standard_step: bool = arc.get("standard_step", False)
         self.bathy_use_banks: bool = arc.get("bathy_use_banks", False)
         self.uses_depth_power_law: bool = arc.get("coefficient_depth") is not None
+        self.uses_width_power_law: bool = arc.get("coefficient_width") is not None
         self.flood_waterlc_and_strm_cells: bool = curve2flood.get("flood_waterlc_and_strm_cells", False)
         self.flood_bathy_mask: bool = curve2flood.get("flood_bathy_mask", False)
 
