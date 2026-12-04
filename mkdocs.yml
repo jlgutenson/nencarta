@@ -45,6 +45,7 @@ nav:
   - Installation: installation.md
   - Overview:
     - Usage: usage.md
+    - Kentucky Test Case: test_case.md
     - Configuration: configuration.md
     - Python API: api.md
   - Technical Details:
