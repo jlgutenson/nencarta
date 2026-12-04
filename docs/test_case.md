@@ -477,6 +477,10 @@ depth-damage relationships to structure and content values. Damage
 estimates describe replacement costs in 2025 dollars when using the 
 2026 version of the NSI.
 
+The beginning of [this video](https://www.youtube.com/watch?v=Wv5BsC5Lyjk)
+contains drone footage of flooding in downtown Hazard, Kentucky. How does
+your forecasted flood map compare to what you see in these videos?  
+
 ## Troubleshooting
 
 | Symptom | Check |
