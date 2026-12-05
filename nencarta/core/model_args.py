@@ -49,6 +49,32 @@ def check_curve2flood_args(args: dict, given: dict) -> dict:
                              RESERVED_CURVE2FLOOD_KEYS)
 
 
+# What a flood map's run gets from nencarta itself, stood in for so that Curve2Flood can check curve2flood_args against
+# the rest of the run (check_curve2flood_run) before any of these files exist
+_FLOOD_MAP_STAND_INS = {
+    "DEM_File": "dem.tif", "Print_VDT_Database": "vdt.txt", "COMID_Flow_File": "flows.csv", "OutFLD": "flood.tif",
+    "Flow_Direction_File": "flowdir.tif", "Stream_Info_File": "stream_info.csv", "FLDPLN_Library": "library.parquet",
+    "LU_Raster_SameRes": "land.tif", "LU_Manning_n": "mannings_n.txt", "BathyWaterMask": "water_mask.tif",
+    # Whether the water mask exists is checked when the run starts, after nencarta has made it
+    "Flood_Bathy_Mask": False,
+}
+
+
+def check_curve2flood_run(args: dict, mapper: str) -> None:
+    """
+    Check ``args`` (curve2flood_args merged, or as `check_curve2flood_args` returns them) as a flood map's run with
+    ``mapper`` has them, with Curve2Flood's own rules for a whole run (its Config's validate_options): the settings'
+    ranges, and the ones that can't go together, such as Model_Type Stochastic and LocalFloodOption. nencarta's files
+    are stood in for, so this is before any exist. Raises ValueError, as Curve2Flood words it, otherwise.
+    """
+    from curve2flood.config import Config
+
+    try:
+        Config.from_mapping(merge_args(args, {**_FLOOD_MAP_STAND_INS, "Mapper": mapper}))
+    except ValueError as exc:
+        raise ValueError(f"curve2flood_args: {exc}") from None
+
+
 def _check_model_args(name: str, model: str, check_keys, args: dict, given: dict, reserved: set) -> dict:
     for key, value in given.items():
         if value is None:

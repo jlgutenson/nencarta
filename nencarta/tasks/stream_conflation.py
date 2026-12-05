@@ -15,6 +15,8 @@ onto the D8 path it follows, keeping its ID so the flows keyed by that ID still 
    beside it (see _drawn_cells).
 3. A reach left with a single cell takes a neighbouring one, and a reach left with none gets a short flow path of
    free cells near its line.
+4. Reach boundaries move so that reaches meet at junctions, where the reach below starts. A reach that still drains
+   into another partway down it is flagged (see PARTWAY_COL).
 
 Each reach is matched on its own, so a reach the DEM disagrees with costs only that reach. Every reach with part
 of its line on the DEM, outside lakes, is placed. Reaches split where the source network splits them, lakes can
@@ -42,6 +44,12 @@ D8_OFFSETS = {
     32: (0, -1),                2: (0, 1),
     16: (1, -1),    8: (1, 0),  4: (1, 1),
 }
+
+# The conflated network's column flagging a reach that drains into another farther than snap_m below that one's
+# first cell, where no reach boundary could be moved to make the junction. ARC starts such a reach's water surface 
+# from the water at the first cell of the reach it drains into, upstream of where they meet. Its downstream ID stays 
+# that reach all the same.
+PARTWAY_COL = "partway_into"
 
 
 def d8_offset_tables() -> tuple[np.ndarray, np.ndarray]:
@@ -124,15 +132,17 @@ class ConflationSettings:
     min_snap_cells: float = 2.0
     # Reaches covering fewer cells than this are folded into the reach upstream of them.
     min_reach_cells: int = 2
-    # A reach leaving a lake -- its first cell within outlet_lake_cells of one -- starts in the river below the
-    # lake's outlet, not on the dam, weir or shore between the two (see _below_outlets): below its last step down of
-    # at least outlet_drop_m from one cell to the next within max_outlet_m of its start (but at least
-    # min_outlet_cells), as long as the river then falls less than that for outlet_tailwater_cells cells.
-    outlet_lake_cells: int = 2
+    # A reach leaving a lake -- its first cell within outlet_lake_m of one (at least a cell) -- starts in the river
+    # below the lake's outlet, not on the dam, weir or shore between the two (see _below_outlets): below its last step
+    # down from one cell to the next as steep as outlet_drop_m in outlet_drop_over_m or steeper, within max_outlet_m
+    # of its start (but at least min_outlet_cells), as long as the river then falls less steeply than that for
+    # outlet_tailwater_m (at least a cell).
+    outlet_lake_m: float = 60.0
     outlet_drop_m: float = 1.0
+    outlet_drop_over_m: float = 30.0
     max_outlet_m: float = 450.0
     min_outlet_cells: int = 3
-    outlet_tailwater_cells: int = 3
+    outlet_tailwater_m: float = 90.0
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -667,8 +677,23 @@ def _on_valid_cell(flow: FlowNetwork, point) -> bool:
     return 0 <= row < flow.nrows and 0 <= col < flow.ncols and bool(flow.valid[row, col])
 
 
-def _area_near(flow: FlowNetwork, point, radius_cells: int = 2) -> float:
-    """The largest drainage area on the DEM within a couple of cells of ``point``, or 0 if there is none."""
+EDGE_OFFSET_M = 60.0 # How far a source line can be off its river where it crosses the domain's edge
+AREA_NEAR_M = 60.0 # How near a point its largest drainage area is looked for
+INFLOW_SEARCH_M = 5500.0 # How far down a source line to look for a place for its water to come in
+INWARD_RUN_M = 300.0 # How far a D8 path has to run, and get in from the grid's edge, to carry it in
+INWARD_DEPTH_M = 600.0 
+INWARD_MAX_M = 15000.0 
+
+
+def _cells(flow: FlowNetwork, metres: float, least: int = 1) -> int:
+    """``metres`` in ``flow``'s cells, at least ``least``."""
+    return max(int(round(metres / flow.cell_size_m)), least)  # noqa: RUF046
+
+
+def _area_near(flow: FlowNetwork, point, radius_m: float = AREA_NEAR_M) -> float:
+    """The largest drainage area on the DEM within ``radius_m`` of ``point`` (at least a cell), or 0 if there is
+    none."""
+    radius_cells = _cells(flow, radius_m)
     gt = flow.geotransform
     col = math.floor((point.x - gt[0]) / gt[1])
     row = math.floor((point.y - gt[3]) / gt[5])
@@ -1530,17 +1555,38 @@ def conflate_to_flow_directions(
     if lake_mask is not None and dem is not None:
         drawn, outlets = _below_outlets(cells, label, drawn, flow, stop, dem, settings)
 
+    label, drawn, restored = _skipped_reaches_on_their_river(cells, label, drawn, flow, source,
+                                                             settings.min_reach_cells, settings)
+    label, drawn, junctions, unjoined = _junctions_at_reach_starts(cells, label, drawn, flow, source, snap_m,
+                                                                   settings.min_reach_cells)
+    if junctions:
+        # a junction moved down to where the source network has it can take a reach past the one below it: a
+        # tributary joining its river just above the river's next reach, its own last reach on a gully beside it
+        label, drawn, again = _skipped_reaches_on_their_river(cells, label, drawn, flow, source,
+                                                              settings.min_reach_cells, settings, run_on=False)
+        if again:
+            restored += again
+            label, drawn, more, unjoined = _junctions_at_reach_starts(cells, label, drawn, flow, source, snap_m,
+                                                                      settings.min_reach_cells)
+            junctions += more
+
     raster = np.zeros(nrows * ncols, np.int32)
     raster[cells[drawn]] = source.ids[label[drawn]]
     raster = raster.reshape(nrows, ncols)
 
-    streams = _reach_lines(cells, label, flow, source, source_gdf, id_col, ds_col, snap_m, drawn)
+    streams = _reach_lines(cells, label, flow, source, source_gdf, id_col, ds_col, snap_m, drawn, partway=unjoined)
+    partway = streams[streams[PARTWAY_COL] >= 0]
+    if len(partway):
+        LOG.warning(f"Conflation: {len(partway)} reaches drain into another partway down it, where no reach boundary "
+                    f"could be moved to make the junction: {sorted(partway[id_col].astype(np.int64).tolist())}. ARC "
+                    f"starts their water surfaces at the head of the reach they drain into; {PARTWAY_COL} flags them.")
     LOG.info(
         f"Conflation: {len(streams)} of {n} source reaches placed on the D8 network ({int(keep.sum())} matched, "
         f"median matched fraction {np.median(matched_fraction[keep]) if keep.any() else 0:.2f}; "
         f"{int((placed & ~keep).sum())} matched with the wider radius, {reconnected} moved to meet the flow of "
         f"the reach above, {stubs} given a short flow path near their line, {outlets} started below the outlet "
-        f"of the lake above)."
+        f"of the lake above, {restored} put back between the reaches the source network has them between, "
+        f"{junctions} junctions moved to where reaches meet)."
     )
     fraction = {int(source.ids[i]): float(matched_fraction[i]) for i in range(n)}
     return ConflationResult(streams, raster, fraction)
@@ -1617,12 +1663,13 @@ def _sample_lines(lines: np.ndarray, flow: FlowNetwork, spacing_m: float):
 
 def _inflow_cells(sample_offsets: np.ndarray, usable: np.ndarray, cell_of_sample: np.ndarray, flow: FlowNetwork,
                   dem: np.ndarray | None = None, stop: np.ndarray | None = None,
-                  max_candidates: int = 200) -> tuple[np.ndarray, np.ndarray]:
+                  search_m: float = INFLOW_SEARCH_M) -> tuple[np.ndarray, np.ndarray]:
     """
     Where water the domain's DEM doesn't drain flows in along a source reach: on each reach that starts outside the
-    domain, on nodata or in a lake, the first usable sample whose D8 path carries it into the domain (see
-    _runs_inward). Near the domain's edge a D8 path often runs straight back out of it, which would lose the
-    inflow. Where that sample is on the domain's edge, the water comes in at the river beside it (see
+    domain, on nodata or in a lake, the first usable sample (of those within ``search_m`` down its line, the samples
+    about a cell apart) whose D8 path carries it into the domain (see _runs_inward). Near the domain's edge a D8
+    path often runs straight back out of it, which would lose the inflow. Where that sample is on the domain's edge,
+    the water comes in at the river beside it (see
     _river_at_edge; ``dem`` is the filled DEM, flat, and no water comes in on ``stop``). Returns the reaches and
     their cells.
     """
@@ -1634,7 +1681,7 @@ def _inflow_cells(sample_offsets: np.ndarray, usable: np.ndarray, cell_of_sample
             continue
 
         candidates = cell_of_sample[a + ok]
-        cell = next((c for c in candidates[:max_candidates] if _runs_inward(flow, int(c))), candidates[0])
+        cell = next((c for c in candidates[:_cells(flow, search_m)] if _runs_inward(flow, int(c))), candidates[0])
         reaches.append(r)
         cells.append(_river_at_edge(flow, int(cell), dem, stop))
 
@@ -1642,19 +1689,22 @@ def _inflow_cells(sample_offsets: np.ndarray, usable: np.ndarray, cell_of_sample
 
 
 def _river_at_edge(flow: FlowNetwork, cell: int, dem: np.ndarray | None = None, stop: np.ndarray | None = None,
-                   max_cells: int = 2) -> int:
+                   max_m: float = EDGE_OFFSET_M) -> int:
     """
     Where a river whose source line crosses the domain's edge in ``cell`` comes in.
 
-    A source line is often a cell or two off its river where it crosses the edge, on the bank. Its water coming in
+    A source line is often a cell or two off its river (``max_m``, at least a cell) where it crosses the edge, on the
+    bank. Its water coming in
     there would make the bank cell channel (it would drain it all), and the reach would start on it, metres above
     the river. So with ``dem`` (the filled DEM, flat) the river comes in at the lowest of ``cell`` and the cells on
-    the edge within ``max_cells`` of it whose D8 paths run into the domain (see _runs_inward), the nearest if
-    several are; without, at the last cell on the edge of ``cell``'s D8 path, at most ``max_cells`` down it: a bank
-    drains to its river. Never on ``stop``, and ``cell`` as it is when it isn't on the edge.
+    the edge within ``max_m`` of it whose D8 paths run into the domain (see _runs_inward), the nearest if several
+    are; without, at the last cell on the edge of ``cell``'s D8 path, at most ``max_m`` down it: a bank drains to its
+    river. Never on ``stop``, and ``cell`` as it is when it isn't on the edge.
     """
     if not _on_edge(flow, cell):
         return cell
+
+    max_cells = _cells(flow, max_m)
     
     ncols, valid = flow.ncols, flow.valid.ravel()
 
@@ -1691,12 +1741,14 @@ def _on_edge(flow: FlowNetwork, cell: int) -> bool:
     return not flow.valid[row - 1:row + 2, col - 1:col + 2].all()
 
 
-def _runs_inward(flow: FlowNetwork, cell: int, min_run: int = 10, depth: int = 20, max_steps: int = 500) -> bool:
+def _runs_inward(flow: FlowNetwork, cell: int, min_run_m: float = INWARD_RUN_M, depth_m: float = INWARD_DEPTH_M,
+                 max_m: float = INWARD_MAX_M) -> bool:
     """
-    Whether the D8 path from ``cell`` goes on for at least ``min_run`` cells and gets ``depth`` cells in from the
-    grid's edge (or goes on for ``max_steps`` cells without ending).
+    Whether the D8 path from ``cell`` goes on for at least ``min_run_m`` and gets ``depth_m`` in from the grid's edge
+    (or goes on for ``max_m`` without ending), each at least a cell.
     """
-    for step in range(max_steps):
+    min_run, depth = _cells(flow, min_run_m), _cells(flow, depth_m)
+    for step in range(_cells(flow, max_m)):
         row, col = divmod(cell, flow.ncols)
         if step >= min_run and min(row, col, flow.nrows - 1 - row, flow.ncols - 1 - col) >= depth:
             return True
@@ -1854,8 +1906,10 @@ def _stub_cells(rows_f: np.ndarray, cols_f: np.ndarray, radius_m: float, owner: 
     """
     A short D8 path for a reach that has no cells of its own: from the free cell draining the most within
     ``radius_m`` of the reach's samples (fractional rows and columns) down over free cells until it joins the
-    network, leaves the open cells or is ``max_cells`` long. A path that would be one cell long starts instead at
-    the free cell draining the most into that cell. Empty when no free cell near the samples will do.
+    network, leaves the open cells or is ``max_cells`` long; one that doesn't join the network only as far as it
+    stays within ``radius_m`` of the samples (D8 carries the reach's water away from its line, as into a quarry). A
+    path that would be one cell long starts instead at the free cell draining the most into that cell. Empty when no
+    free cell near the samples will do.
     """
     if rows_f.size == 0:
         return np.empty(0, np.int64)
@@ -1905,13 +1959,25 @@ def _stub_cells(rows_f: np.ndarray, cols_f: np.ndarray, radius_m: float, owner: 
         n = 1
         path[0] = x
         cell = x
+        near_line = 1  # how many of its first cells are within radius_m of the samples
+        joins = False
         while n < max_cells:
             nxt = down[cell]
-            if nxt < 0 or not open_cell[nxt] or owner[nxt] >= 0:
+            if nxt < 0 or not open_cell[nxt]:
+                break
+            if owner[nxt] >= 0:
+                joins = True
                 break
             path[n] = nxt
             n += 1
             cell = nxt
+            nr = nxt // ncols - r0
+            nc = nxt % ncols - c0
+            if near_line == n - 1 and 0 <= nr < r1 - r0 and 0 <= nc < c1 - c0 and near[nr, nc]:
+                near_line = n
+
+        if not joins:
+            n = near_line  # D8 carries its water away from its line, and not to the network: only as far as the line
 
         if n >= 2:
             return path[:n].copy()
@@ -2038,12 +2104,12 @@ def _below_outlets(cells: np.ndarray, label: np.ndarray, drawn: np.ndarray, flow
     Lakes cut the network, so a reach leaving one starts at the first channel cell past its shore its line matched
     onto, which is often on the dam or the lake's rim, metres above the river at its foot. FLDPLN floods from every
     stream cell, and one perched like that floods the valley below at nearly the lake's level. A reach whose first
-    cell is within ``outlet_lake_cells`` of a ``lake`` cell leaves the lake, and its outlet drops it from the lake
-    in steps of at least ``outlet_drop_m`` from one cell to the next of ``dem`` (flat, the filled DEM). It starts
-    below the last such step within ``max_outlet_m`` of its first cell, unless:
+    cell is within ``outlet_lake_m`` of a ``lake`` cell leaves the lake, and its outlet drops it from the lake in
+    steps from one cell to the next of ``dem`` (flat, the filled DEM) at least as steep as ``outlet_drop_m`` in
+    ``outlet_drop_over_m``. It starts below the last such step within ``max_outlet_m`` of its first cell, unless:
 
-    - the river falls a step like that again within ``outlet_tailwater_cells`` below it: a steep stream rather than
-      an outlet, which keeps its cells;
+    - the river falls a step like that again within ``outlet_tailwater_m`` below it: a steep stream rather than an
+      outlet, which keeps its cells;
     - another reach flows into it: it starts at most where the first one joins it;
     - it would be left with fewer than ``min_reach_cells``.
     """
@@ -2053,9 +2119,10 @@ def _below_outlets(cells: np.ndarray, label: np.ndarray, drawn: np.ndarray, flow
     
     nrows, ncols, down = flow.nrows, flow.ncols, flow.down
     lake_2d = lake.reshape(nrows, ncols)
-    near = max(int(settings.outlet_lake_cells), 0)
+    near = _cells(flow, settings.outlet_lake_m)
     window = max(round(settings.max_outlet_m / flow.cell_size_m), settings.min_outlet_cells, 1)
-    tail = max(int(settings.outlet_tailwater_cells), 0)
+    tail = _cells(flow, settings.outlet_tailwater_m)
+    drop = settings.outlet_drop_m * flow.cell_size_m / settings.outlet_drop_over_m
     min_cells = max(settings.min_reach_cells, 2)
 
     owner = np.full(nrows * ncols, -1, np.int32)  # reach indices: a raster's worth, int32 halves it
@@ -2100,12 +2167,12 @@ def _below_outlets(cells: np.ndarray, label: np.ndarray, drawn: np.ndarray, flow
                 limit = k
                 break
 
-        drops = np.flatnonzero(steps[:limit] >= settings.outlet_drop_m)
+        drops = np.flatnonzero(steps[:limit] >= drop)
         if not drops.size:
             continue
 
         foot = int(drops[-1]) + 1
-        if (steps[foot:foot + tail] >= settings.outlet_drop_m).any() or counts[r] - foot < min_cells:
+        if (steps[foot:foot + tail] >= drop).any() or counts[r] - foot < min_cells:
             continue
 
         for c in path[:foot]:
@@ -2117,22 +2184,392 @@ def _below_outlets(cells: np.ndarray, label: np.ndarray, drawn: np.ndarray, flow
     return drawn, moved
 
 
+@dataclass
+class _PaintedCells:
+    """
+    A conflation's cells (unique), which the loops moving them between reaches relabel but never change, so they are
+    looked up once: sorted (``by_cell`` sorts them), and the index among them of the cell each drains into (-1 for
+    none) and how far it is, in metres.
+    """
+    cells: np.ndarray
+    sorted_cells: np.ndarray
+    by_cell: np.ndarray
+    below: np.ndarray
+    step: np.ndarray
+
+    @classmethod
+    def of(cls, cells: np.ndarray, flow: FlowNetwork) -> _PaintedCells:
+        by_cell = np.argsort(cells, kind="stable")
+        return cls(cells, cells[by_cell], by_cell, _cells_below(cells, by_cell, flow.down),
+                   _step_lengths(cells, flow.down, flow.ncols, flow.dx_m, flow.dy_m))
+
+
+@dataclass
+class _ReachOrder:
+    """A conflation's labelled cells reach by reach, each reach's upstream to downstream (see _reach_order)."""
+    idx: np.ndarray           # their indices into the conflation's cells
+    cells: np.ndarray
+    label: np.ndarray         # their reaches
+    to_end: np.ndarray        # their metres down to their reach's last cell
+    span: dict                # each reach's (start, stop) in that order
+    place: np.ndarray         # each of the conflation's cells' place in that order, -1 for the unlabelled
+    painted: _PaintedCells
+
+    def position(self, cell: int) -> int:
+        """``cell``'s place in that order, or -1 where no reach has it."""
+        sorted_cells = self.painted.sorted_cells
+        p = int(sorted_cells.searchsorted(cell))
+        if p < sorted_cells.size and sorted_cells[p] == cell:
+            return int(self.place[self.painted.by_cell[p]])
+        return -1
+
+    def owner(self, cell: int, default: int = -1) -> int:
+        """The reach ``cell`` is on, or ``default``."""
+        k = self.position(cell)
+        return int(self.label[k]) if k >= 0 else default
+
+
+def _reach_order(painted: _PaintedCells, label: np.ndarray) -> _ReachOrder:
+    """The ``painted`` cells with a reach (``label``) reach by reach, each reach's upstream to downstream."""
+    to_end = _walk_to_reach_end(label, painted.below, painted.step)
+    idx = _down_each_reach(label, to_end, int(label.max(initial=-1)) + 1)
+    reach_label = label[idx]
+    starts = np.flatnonzero(np.diff(reach_label, prepend=-1))
+    span = {int(reach_label[a]): (int(a), int(b)) for a, b in zip(starts, np.append(starts[1:], idx.size))}
+    place = np.full(label.size, -1, np.int64)
+    place[idx] = np.arange(idx.size)
+    return _ReachOrder(idx, painted.cells[idx], reach_label, to_end[idx], span, place, painted)
+
+
+@njit(cache=True)
+def _down_each_reach(label: np.ndarray, to_end: np.ndarray, n_reaches: int) -> np.ndarray:
+    """
+    The indices of the labelled cells (``label`` 0 to ``n_reaches`` - 1) by reach, and each reach's from the farthest
+    from its end (``to_end``) down, ties in index order: ``np.lexsort((-to_end, label))`` of them, a reach at a time.
+    """
+    counts = np.zeros(n_reaches + 1, np.int64)
+    for i in range(label.size):
+        if label[i] >= 0:
+            counts[label[i] + 1] += 1
+
+    starts = np.cumsum(counts)
+    fill = starts[:-1].copy()
+    order = np.empty(starts[-1], np.int64)
+    for i in range(label.size):
+        if label[i] >= 0:
+            order[fill[label[i]]] = i
+            fill[label[i]] += 1
+
+    for r in range(n_reaches):
+        if starts[r + 1] - starts[r] > 1:
+            reach = order[starts[r]:starts[r + 1]].copy()
+            order[starts[r]:starts[r + 1]] = reach[np.argsort(-to_end[reach], kind="mergesort")]
+
+    return order
+
+
+def _skipped_reaches_on_their_river(cells: np.ndarray, label: np.ndarray, drawn: np.ndarray, flow: FlowNetwork,
+                                    source: SourceNetwork, min_cells: int,
+                                    settings: ConflationSettings | None = None,
+                                    run_on: bool = True) -> tuple[np.ndarray, np.ndarray, int]:
+    """
+    ``label`` and ``drawn`` with each reach the source network puts between two others put back between them on the
+    D8 network, and how many were.
+
+    A short reach between two confluences of a river (as TDX-Hydro has them) is easily matched off it: the reach above
+    it claims the river down to the reach below it, and it lands on a gully beside the river, with the river's flow,
+    that the river above it doesn't drain into: a main stem made a headwater, or a tributary's lower course. So where
+    reach U, the largest of the reaches the source network sends into reach R, drains past R into a reach the source
+    network has below R: R takes U's cells from the one nearest the start of R's line down (each keeping at least
+    ``min_cells``, 2 at the least). R's own cells go to the largest of the reaches that do drain into them, from where
+    it joins them down (its confluence with the river comes later than the source network has it), and the rest are
+    left off the network.
+
+    Or U drains into R's first cell, but only after running on down R's river: R matched to the last of its line, U
+    to the rest. R takes U's cells from the one nearest the start of R's line down, as above, and keeps its own. Not
+    where another reach the source network sends into R joins it there as well: that is their confluence on the D8
+    network, where R starts however far up the source draws its line's start. (Where U joins R partway down instead,
+    R's cells above are on its line as often as not, U's beside it: they stay R's, and U joins it partway down.)
+
+    Either way, only where U's cells from there down run along R's line (their median distance from it within R's
+    search radius, see ConflationSettings.search_radius_m) and are R's river: a route of U's own, as down another branch
+    of a braided river, stays U's. Without ``run_on``, only the first: as looked at again once junctions are moved
+    (see conflate_to_flow_directions), where a reach running on into another's first cell was given those cells by
+    a junction moved there.
+    """
+    min_cells = max(int(min_cells), 2)
+    settings = settings or ConflationSettings()
+    label, drawn = label.copy(), drawn.copy()
+    gt = flow.geotransform
+    restored = 0
+
+    def along_its_line(r: int, cells_here: np.ndarray) -> bool:
+        radius = min(max(settings.search_radius_m + settings.search_radius_per_sqrt_km2
+                         * math.sqrt(max(float(source.area[r]), 0.0)),
+                         settings.min_search_radius_cells * flow.cell_size_m), settings.max_search_radius_m)
+        rows, cols = np.divmod(cells_here, flow.ncols)
+        points = shapely.points(gt[0] + (cols + 0.5) * gt[1], gt[3] + (rows + 0.5) * gt[5])
+        # in map units: as metres along a row, which is what the search radius is
+        unit_m = float(np.median(flow.dx_m)) / abs(gt[1])
+        return float(np.median(shapely.distance(points, source.geometry[r]))) * unit_m <= radius
+    
+    painted = _PaintedCells.of(cells, flow)
+    for _ in range(source.ids.size + 1):
+        reaches = _reach_order(painted, label)
+        idx, reach_cells, span = reaches.idx, reaches.cells, reaches.span
+        into, joins = {}, {}
+        for r, (a, b) in span.items():
+            below = int(flow.down[reach_cells[b - 1]])
+            into[r] = reaches.owner(below) if below >= 0 else -1
+            if into[r] >= 0 and into[r] != r:
+                joins.setdefault(into[r], []).append((r, below))
+
+        main_up = {}  # each reach's largest reach upstream in the source network, of those placed
+        for t in span:
+            r = int(source.ds[t])
+            if r >= 0 and (r not in main_up or (source.area[t], t) > (source.area[main_up[r]], main_up[r])):
+                main_up[r] = t
+
+        change = None
+        for u, d in into.items():
+            r = int(source.ds[u])
+            if d < 0 or r < 0 or r not in span or main_up.get(r) != u or span[u][1] - span[u][0] < 2 * min_cells:
+                continue
+
+            ra, rb = span[r]
+            a, b = span[u]
+            if r == d:
+                # U drains into R: only at R's first cell, R matched below where U ran on down its river. Not where
+                # another reach the source network sends into R joins there too: R starts at their confluence on D8,
+                # wherever the source draws its line's start
+                head = int(reach_cells[ra])
+                if not run_on or int(flow.down[reach_cells[b - 1]]) != head or any(
+                        w != u and int(source.ds[w]) == r and int(c) == head for w, c in joins.get(r, [])):
+                    continue
+            else:
+                below_r, x = set(), int(source.ds[r])
+                while x >= 0 and x not in below_r:
+                    below_r.add(x)
+                    x = int(source.ds[x])
+                if d not in below_r:
+                    continue
+
+            x0, y0 = shapely.get_coordinates(source.geometry[r])[0]
+            row0, col0 = (y0 - gt[3]) / gt[5], (x0 - gt[0]) / gt[1]
+            rows, cols = np.divmod(reach_cells[a:b], flow.ncols)
+            gap = np.hypot((rows + 0.5 - row0) * flow.dy_m, (cols + 0.5 - col0) * flow.dx_m[rows])
+            k = int(np.clip(np.argmin(gap), min_cells, b - a - min_cells))
+            if r == d and (gap[k] >= gap[-1]
+                           or (b - a - k) * flow.cell_size_m < 0.25 * _line_length_m(source, r, flow)):
+                continue  # U ends near where R's line starts: it didn't run on down R's river
+            if not along_its_line(r, reach_cells[a + k:b]):
+                continue
+
+            heir, start = -1, rb  # the largest reach draining into R's cells, and where it joins them
+            if r == d:
+                start = ra  # R keeps its own cells, below U's
+            elif joins.get(r):
+                heir, joint = max(joins[r], key=lambda join: (source.area[join[0]], join[0]))
+                start = int(np.flatnonzero(reach_cells[ra:rb] == joint)[0]) + ra
+            change = (idx[a + k:b], r, idx[ra:start], idx[start:rb] if r != d else idx[rb:rb], heir)
+            break
+
+        if change is None:
+            break
+
+        taken, r, left, inherited, heir = change
+        label[left] = -1
+        drawn[left] = False
+        if inherited.size:
+            label[inherited] = heir
+        label[taken] = r
+        restored += 1
+
+    return label, drawn, restored
+
+
+def _line_length_m(source: SourceNetwork, r: int, flow: FlowNetwork) -> float:
+    """Reach r's source line's length, in metres as along a row."""
+    return float(shapely.length(source.geometry[r])) * float(np.median(flow.dx_m)) / abs(flow.geotransform[1])
+
+
+def _junctions_at_reach_starts(cells: np.ndarray, label: np.ndarray, drawn: np.ndarray, flow: FlowNetwork,
+                               source: SourceNetwork, end_m: float,
+                               min_cells: int) -> tuple[np.ndarray, np.ndarray, int, list]:
+    """
+    ``label`` and ``drawn`` with reach boundaries moved so that a reach draining into another does so at that reach's
+    first cell, where every hydrography has its junctions. Returns them, how many boundaries were moved, and the
+    reaches (indices) still draining into another farther than ``end_m`` below its first cell and above its last
+    (_reach_lines flags them, see PARTWAY_COL).
+
+    The DEM can join two rivers where the source network doesn't: a tributary's D8 path meets its river partway down
+    one of the river's reaches, above where the source network has them meet. ARC starts a reach's water surface from
+    the water at the first cell of the reach it drains into, so a tributary joining a reach partway down starts from
+    the water at that reach's head, which can be kilometres upstream and metres higher: its standard step ponds it. So
+    where reach X's last cell drains into reach Y's cell J, below Y's first cell and farther than ``end_m`` above its
+    last (closer, _reach_lines sends X where Y drains; unless the source network sends X into Y, where X drains into
+    Y as the source network has it: moving Y's head down to J would leave Y no longer than ``end_m``), one of Y's
+    boundaries moves to J, whichever moves fewer cells:
+
+    - its foot, when Y's last cell drains into the first cell of a reach Z: Z takes Y's cells from J down. Not where
+      the ``source`` network sends X into Y: X would drain into Z. Where other reaches drain into Z's first cell too,
+      only where J is nearer Y's last cell than its first: they then join Z partway down, as far below its head as J
+      is above Y's end, nearer it than X would join Y. And only
+      where Z's drainage area is nearer what flows through those cells, Y's and X's, than Y's is (see _nearer): the
+      reverse of what would move Z's head back down to them, as the head's move below has it;
+    - its head, when a reach drains into Y's first cell: the largest of them, W, takes Y's cells above J. Any others
+      then join W partway down, where Y started, and are looked at in turn: W's own head moves down to them, and so
+      on up its river, the way the source network has it. Only where W's drainage area is nearer what flows through
+      Y's cells above J than Y's is (see _nearer): the drainage areas of every reach draining into Y from its first
+      cell down to J's. Where another as large as W or nearly drains in there, those cells carry Y's river, not W's:
+      handed to W, they would be given W's flow, Y left a stub at its foot, and the reaches joining it above J would
+      move W's head down in turn, and so on up the river, each reach taking the river of the one below it. Nor where
+      J is nearer Y's last cell than its first and the source network sends X past Y, to Z or below it: X is on its
+      way to where the source network has it join, and _reach_lines sends it there.
+
+    Each keeps at least ``min_cells`` (2 at the least). Where nothing drains into Y's first cell and J is within
+    ``end_m`` of it, Y's cells above J are the end of its line drawn on past the junction, and are left off the
+    network. Otherwise, where neither boundary can move, X drains into Y partway down as before, and farther than
+    ``end_m`` below Y's first cell is returned, to be flagged. So does an X the source network has
+    below Y, with neither boundary moved: it is off its river, on a gully draining back into the river above it, and
+    moving Y's head down to it would hand Y's river to the reach above.
+    Each boundary moved is a valid junction, so the next is looked for again from there. A reach whose last cells
+    run beside Y aren't ``drawn`` (see _drawn_cells) joins Y where its drawn line comes beside it: J is the first of
+    Y's cells next to the cell its last drawn one drains into.
+    """
+    min_cells = max(int(min_cells), 2)
+    label, drawn = label.copy(), drawn.copy()
+    unjoined, moved = set(), 0
+    painted = _PaintedCells.of(cells, flow)
+    for _ in range(int(label.max(initial=-1)) + 2):
+        reaches = _reach_order(painted, label)
+        idx, reach_cells, to_end, span = reaches.idx, reaches.cells, reaches.to_end, reaches.span
+        if idx.size == 0:
+            break
+
+        unjoined = set()  # as the network is now
+        owner, position = reaches.owner, reaches.position
+        drawn_here = drawn[idx]
+        inflows: dict[int, list[int]] = {}  # cell -> the reaches joining the reach it's in there
+        for r, (a, b) in span.items():
+            below = int(flow.down[reach_cells[b - 1]])
+            y = owner(below, r) if below >= 0 else r
+            if y == r:
+                continue
+
+            if _is_downstream(source.tin, source.tout, r, y):
+                # the source network has R below Y: R is off its river, on a gully draining back into the river
+                # above it, and Y's boundaries don't move for it
+                if to_end[span[y][0]] - to_end[position(below)] > end_m and to_end[position(below)] > end_m:
+                    unjoined.add(r)
+                continue
+
+            junction = below
+            if not drawn_here[b - 1]:
+                last = next((j for j in range(b - 1, a - 1, -1) if drawn_here[j]), None)
+                if last is None:
+                    continue
+
+                beside = int(flow.down[reach_cells[last]])
+                if beside >= 0:
+                    row, col = divmod(beside, flow.ncols)
+                    near = [position(c) for c in (rr * flow.ncols + cc
+                                                  for rr in range(max(row - 1, 0), min(row + 2, flow.nrows))
+                                                  for cc in range(max(col - 1, 0), min(col + 2, flow.ncols)))
+                            if owner(c) == y]
+                    if near:
+                        junction = int(reach_cells[min(near)])
+
+            inflows.setdefault(junction, []).append(r)
+
+        change = None
+        for junction, tributaries in inflows.items():
+            j = position(junction)
+            y = int(reaches.label[j])
+            a, b = span[y]
+            k = j - a
+            if k == 0 or to_end[j] <= end_m:
+                continue  # _reach_lines sends X where Y drains, unless the source network sends it into Y
+
+            options = []
+            below = int(flow.down[reach_cells[b - 1]])
+            z = owner(below) if below >= 0 else -1
+            at_z = inflows.get(below, [])
+            above_end, below_head = to_end[j], to_end[a] - to_end[j]
+            flowing = float(source.area[y] + source.area[tributaries].sum())
+            others_at_z = at_z != [y]
+            # on their way to Z, where the source network sends them: _reach_lines sends them there if Y's foot
+            # can't move, and Y's river stays Y's
+            sent_on = above_end < below_head and all(_sent_on(x, y, z, source) for x in tributaries)
+            if z >= 0 and z != y and int(reach_cells[span[z][0]]) == below and y in at_z \
+                    and (not others_at_z or (above_end < below_head
+                                             and _nearer(flowing, float(source.area[z]), float(source.area[y])))) \
+                    and k >= min_cells and all(int(source.ds[x]) != y for x in tributaries):
+                options.append((b - a - k, idx[a + k:b], z))
+            head = int(reach_cells[a])
+            if inflows.get(head) and b - a - k >= min_cells and not sent_on:
+                largest = max(inflows[head], key=lambda w: (source.area[w], w))
+                joining = [r for c in reach_cells[a:a + k].tolist() for r in inflows.get(int(c), [])]
+                if _nearer(float(source.area[joining].sum()), float(source.area[largest]), float(source.area[y])):
+                    options.append((k, idx[a:a + k], largest))
+            elif not inflows.get(head) and to_end[a] - to_end[j] <= end_m and b - a - k >= min_cells:
+                options.append((k, idx[a:a + k], -1))
+            if not options:
+                if not sent_on and below_head > end_m:
+                    unjoined.update(tributaries)
+                continue
+
+            _, relabel, to = min(options, key=lambda option: option[0])
+            change = (relabel, to)
+            break
+
+        if change is None:
+            break
+
+        label[change[0]] = change[1]
+        if change[1] < 0:
+            drawn[change[0]] = False
+        moved += 1
+
+    return label, drawn, moved, sorted(unjoined)
+
+
+def _sent_on(x: int, y: int, z: int, source: SourceNetwork) -> bool:
+    """Whether the ``source`` network sends reach x past reach y, to reach z or below it: y isn't on x's way, z is."""
+    return z >= 0 and not _is_downstream(source.tin, source.tout, y, x) and _is_downstream(source.tin, source.tout,
+                                                                                          z, x)
+
+
+def _nearer(flowing_km2: float, area_km2: float, instead_km2: float) -> bool:
+    """
+    Whether a reach draining ``area_km2`` at its outlet carries ``flowing_km2`` at least as nearly (as a ratio) as one
+    draining ``instead_km2``. Without the areas to tell, it does.
+    """
+    if not (flowing_km2 > 0 and area_km2 > 0 and instead_km2 > 0):
+        return True
+
+    return abs(math.log(area_km2 / flowing_km2)) <= abs(math.log(instead_km2 / flowing_km2))
+
+
 def _reach_lines(cells: np.ndarray, label: np.ndarray, flow: FlowNetwork, source: SourceNetwork,
                  source_gdf: gpd.GeoDataFrame, id_col: str, ds_col: str, end_m: float,
-                 drawn: np.ndarray | None = None) -> gpd.GeoDataFrame:
+                 drawn: np.ndarray | None = None, partway=()) -> gpd.GeoDataFrame:
     """
     One row per painted reach: its ``drawn`` cells (default all) as a line, upstream to downstream, and the reach
     its painted cells drain into.
 
     A reach draining into another within ``end_m`` of that reach's last cell, where the source network doesn't
-    send it there, drains where that reach does instead. Two reaches the source network sends into one that
-    wasn't placed meet where it would have started: neither is the other's tributary, and a tributary at an
-    outlet's very end reads as its head (ARC turns the outlet round to run away from it).
+    send it there, drains where that reach does instead; as does one draining into another nearer its last cell than
+    its first, where the source network sends it past that reach to the one it drains into, or below. Two reaches
+    the source network sends into one that wasn't placed meet where it would have started: neither is the other's
+    tributary, and a tributary at an outlet's very end reads as its head (ARC turns the outlet round to run away
+    from it). PARTWAY_COL holds the reach each of the ``partway`` reaches (indices, see _junctions_at_reach_starts)
+    drains into, where it drains into it directly, and is -1 for the rest.
     """
     labelled = label >= 0
     if not labelled.any():
-        columns = [c for c in source_gdf.columns if c != source_gdf.geometry.name]
-        return gpd.GeoDataFrame(columns=columns + ["geometry"], geometry="geometry", crs=source_gdf.crs)
+        columns = [c for c in source_gdf.columns if c not in (source_gdf.geometry.name, PARTWAY_COL)]
+        return gpd.GeoDataFrame(columns=columns + [PARTWAY_COL, "geometry"], geometry="geometry", crs=source_gdf.crs)
     
     reach_cells = cells[labelled]
     reach_label = label[labelled]
@@ -2151,9 +2588,10 @@ def _reach_lines(cells: np.ndarray, label: np.ndarray, flow: FlowNetwork, source
     reaches = reach_label[starts]
     last_cells = reach_cells[stops - 1]
     row_of = {int(r): k for k, r in enumerate(reaches)}
-    # The reach each one's last cell drains into, and whether that is within end_m of its last cell
+    # The reach each one's last cell drains into, and whether that is within end_m of its last cell (or nearer it
+    # than its first, where the source network sends the one draining in past it to where it drains)
     into = np.full(reaches.size, -1, np.int64)
-    near_end = np.zeros(reaches.size, bool)
+    joint_m = np.zeros(reaches.size)
     for k, cell in enumerate(last_cells):
         downstream = int(flow.down[cell])
         x = cell_label.get(downstream, -1) if downstream >= 0 else -1
@@ -2161,9 +2599,18 @@ def _reach_lines(cells: np.ndarray, label: np.ndarray, flow: FlowNetwork, source
             continue
 
         into[k] = row_of[x]
-        near_end[k] = cell_to_end[downstream] <= end_m
+        joint_m[k] = cell_to_end[downstream]
+        
+    head_m = to_end[order][starts]
+    near_end = np.zeros(reaches.size, bool)
+    for k in np.flatnonzero(into >= 0):
+        y = into[k]
+        near_end[k] = joint_m[k] <= end_m or (
+                joint_m[k] < head_m[y] - joint_m[k]
+                and _sent_on(int(reaches[k]), int(reaches[y]), int(reaches[into[y]]) if into[y] >= 0 else -1, source))
 
     xy = flow.cell_centres(reach_cells)
+    partway = {int(r) for r in partway}
     rows = []
     for k, (a, b) in enumerate(zip(starts, stops)):
         r = int(reaches[k])
@@ -2172,16 +2619,19 @@ def _reach_lines(cells: np.ndarray, label: np.ndarray, flow: FlowNetwork, source
             hop, ds_row = ds_row, into[ds_row]
 
         ds_id = int(source.ids[reaches[ds_row]]) if ds_row >= 0 else -1
-        rows.append((int(source.ids[r]), ds_id, shapely.linestrings(xy[a:b][reach_drawn[a:b]])))
+        into_id = ds_id if r in partway and hop == k else -1
+        rows.append((int(source.ids[r]), ds_id, into_id, shapely.linestrings(xy[a:b][reach_drawn[a:b]])))
 
-    out = pd.DataFrame(rows, columns=[id_col, "__ds", "geometry"])
+    out = pd.DataFrame(rows, columns=[id_col, "__ds", "__partway", "geometry"])
 
-    attributes = source_gdf.drop(columns=[source_gdf.geometry.name]).copy()
+    attributes = source_gdf.drop(columns=[source_gdf.geometry.name, PARTWAY_COL], errors="ignore").copy()
     attributes[id_col] = pd.to_numeric(attributes[id_col], errors="coerce")
     attributes = attributes.drop_duplicates(subset=id_col).set_index(id_col)
     out = out.join(attributes, on=id_col)
     out[ds_col] = out.pop("__ds")
-    columns = [id_col, ds_col] + [c for c in out.columns if c not in (id_col, ds_col, "geometry")] + ["geometry"]
+    out[PARTWAY_COL] = out.pop("__partway")
+    first = (id_col, ds_col, PARTWAY_COL)
+    columns = list(first) + [c for c in out.columns if c not in first + ("geometry",)] + ["geometry"]
     return gpd.GeoDataFrame(out[columns], geometry="geometry", crs=source_gdf.crs)
 
 
@@ -2189,14 +2639,38 @@ def _reach_lines(cells: np.ndarray, label: np.ndarray, flow: FlowNetwork, source
 def _to_reach_end(cells: np.ndarray, label: np.ndarray, down: np.ndarray, ncols: int, dx_m: np.ndarray,
                   dy_m: float) -> np.ndarray:
     """Metres down the D8 path from each of ``cells`` to the last cell of its reach (``label``)."""
+    # Merge sort: numba's quicksort took 150 ms over 100,000 cells in reach order, 50 times its time shuffled
+    below = _cells_below(cells, np.argsort(cells, kind="mergesort"), down)
+    return _walk_to_reach_end(label, below, _step_lengths(cells, down, ncols, dx_m, dy_m))
+
+
+@njit(cache=True)
+def _cells_below(cells: np.ndarray, order: np.ndarray, down: np.ndarray) -> np.ndarray:
+    """The index among ``cells`` (unique; ``order`` sorts them) of the cell each drains into, or -1."""
     m = cells.size
-    order = np.argsort(cells)
     sorted_cells = cells[order]
-    step = _step_lengths(cells, down, ncols, dx_m, dy_m)
+    out = np.full(m, -1, np.int64)
+    for i in range(m):
+        nxt = down[cells[i]]
+        if nxt >= 0:
+            p = np.searchsorted(sorted_cells, nxt)
+            if p < m and sorted_cells[p] == nxt:
+                out[i] = order[p]
+
+    return out
+
+
+@njit(cache=True)
+def _walk_to_reach_end(label: np.ndarray, below: np.ndarray, step: np.ndarray) -> np.ndarray:
+    """
+    Metres down from each cell to the last cell of its reach (``label``; -1 for a cell with no reach), ``below`` being
+    the cell each drains into and ``step`` how far (see _cells_below, _step_lengths).
+    """
+    m = label.size
     out = np.full(m, -1.0)
     walk = np.empty(m, np.int64)
     for i in range(m):
-        if out[i] >= 0.0:
+        if out[i] >= 0.0 or label[i] < 0:
             continue
 
         k = 0
@@ -2204,22 +2678,16 @@ def _to_reach_end(cells: np.ndarray, label: np.ndarray, down: np.ndarray, ncols:
         while True:
             walk[k] = j
             k += 1
-            nxt = down[cells[j]]
-            below = -1
-            if nxt >= 0:
-                p = np.searchsorted(sorted_cells, nxt)
-                if p < m and sorted_cells[p] == nxt and label[order[p]] == label[j]:
-                    below = order[p]
-
-            if below < 0:
+            b = below[j]
+            if b < 0 or label[b] != label[j]:
                 out[j] = 0.0
                 break
 
-            if out[below] >= 0.0:
-                out[j] = out[below] + step[j]
+            if out[b] >= 0.0:
+                out[j] = out[b] + step[j]
                 break
 
-            j = below
+            j = b
 
         for t in range(k - 2, -1, -1):
             out[walk[t]] = out[walk[t + 1]] + step[walk[t]]

@@ -95,7 +95,7 @@ it the DEM's nodata value, and other big water the streams flow into in
 
 * <a id="json-StrmOrder_Upper"></a>`StrmOrder_Upper` (integer): Map only reaches of at most this stream order.
     Moved streams are handled as for `StrmOrder_Lower`.
-    
+
 * <a id="json-exclude"></a>`exclude` (list of integers): IDs of reaches to leave out.
 
 * <a id="json-drop_multilinestrings"></a>`drop_multilinestrings` (true/false, default false): Leave out reaches
@@ -154,7 +154,8 @@ it the DEM's nodata value, and other big water the streams flow into in
 
 * <a id="json-burn_streams"></a>`burn_streams` (true/false, default false): Burn the streams into the DEM
     (`<DEM>_fixed.tif`), which is used instead of the DEM from then on. Each
-    reach is lowered along its whole line, in 0.5 m steps that never rise
+    reach is lowered along its line (all along where relocation vouches for it,
+    see [Moving streams onto the DEM](methods.md#moving-streams-onto-the-dem)), in 0.5 m steps that never rise
     downstream, starting no higher than the largest reach flowing into it, and
     where reaches meet the larger one keeps the shared cell, so the burned rivers
     drain without breaks. A tributary whose mouth lies below the river's water is
@@ -181,8 +182,8 @@ it the DEM's nodata value, and other big water the streams flow into in
     and moved there instead (see [Relocating misplaced streams](methods.md#relocating-misplaced-streams)). A reach moves only
     where the DEM shows a channel along that path that its line misses, and the
     path doesn't cut the meanders of a line on the floodplain. Needs the streams' drainage area
-    (`area_km2_field` or `area_m2_field`). The relocated network is saved as
-    `StrmShp_relocated` when any line changed.
+    (`area_km2_field` or `area_m2_field`; NHDPlus has it as `TotDASqKM`), and stops the run without it. The
+    relocated network is saved as `StrmShp_relocated` when any line changed.
 
 * <a id="json-use_dem_derived_channel_mask"></a>`use_dem_derived_channel_mask` (true/false, default false): Find the
     channel the DEM shows along the streams, whatever the DEM (see
@@ -411,7 +412,7 @@ puts it into the DEM the flood maps are made on (see
     passes share. Empty: `output_dir/outlet_exchange`.
 
 * <a id="json-arc_args"></a>`arc_args` (dictionary): ARC's own settings, by their keys in ARC's input
-    file (see ARC's [model input file](https://github.com/RickytheGuy/automated-rating-curve-byu/blob/arc_overhaul/docs/model_input_file.md)),
+    file (see ARC's [model input file](https://github.com/MikeFHS/automated-rating-curve-byu/blob/arc_overhaul/docs/model_input_file.md)),
     for both of ARC's runs: the DEM cleaner's and the main one. They are merged
     over nencarta's starting values: a key given replaces nencarta's whatever
     its case, and a key set to `null` takes ARC's default. See
@@ -557,7 +558,7 @@ representative file triggers ARC again; use `overwrite` to regenerate old result
 ## Flood mapper
 
 * <a id="json-curve2flood_args"></a>`curve2flood_args` (dictionary): Curve2Flood's own settings for the
-    flood maps, by their keys in its [input file](https://github.com/RickytheGuy/curve2flood/blob/fldpln-fast-faithful/docs/input_file.md),
+    flood maps, by their keys in its [input file](https://github.com/MikeFHS/curve2flood/blob/fldpln-fast-faithful/docs/input_file.md),
     such as `TW_MultFact`, `Flood_Bathy_Mask` or `FLDPLN_Min_Flood_Depth`. They
     are merged over nencarta's starting values as `arc_args` are over its
     (see [The models' own settings](#the-models-own-settings)). Its old name,
@@ -565,7 +566,7 @@ representative file triggers ARC again; use `overwrite` to regenerate old result
 
 * <a id="json-fldpln_library_args"></a>`fldpln_library_args` (dictionary): Arguments of Curve2Flood's
     `build_fldpln_library`, which builds the Curve2Flood-FLDPLNpy library (see
-    Curve2Flood's [FLDPLN Mapper](https://github.com/RickytheGuy/curve2flood/blob/fldpln-fast-faithful/docs/fldpln.md)), such as `solver`, `dh`,
+    Curve2Flood's [FLDPLN Mapper](https://github.com/MikeFHS/curve2flood/blob/fldpln-fast-faithful/docs/fldpln.md)), such as `solver`, `dh`,
     `spill_decay` or `max_cells_per_segment`. nencarta gives none of its own,
     so the function's defaults hold. Not `parallel` with nencarta's `parallel`.
 
@@ -579,6 +580,34 @@ representative file triggers ARC again; use `overwrite` to regenerate old result
 
 `fldpln_library_args` are for `Curve2Flood-FLDPLNpy`, which first builds a
 library of the floodplain cells each stream cell floods, and at what depth.
+
+### Stochastic flood maps
+
+Curve2Flood can map a flow event many times, its flows perturbed, rather than
+once (see Curve2Flood's
+[Stochastic flood maps](configuration.md#stochastic-flood-maps)).
+Turn it on in `curve2flood_args`, e.g.
+`"curve2flood_args": {"Model_Type": "Stochastic", "Stochastic_Simulations": 200}`:
+
+| Key | Curve2Flood's default | What it sets |
+| --- | --- | --- |
+| `Model_Type` | `Deterministic` | `Stochastic` turns it on |
+| `Stochastic_Simulations` | 100 | Simulations of each flow event, 1 to 655 |
+| `Stochastic_Flow_Sigma` | 0.3 | The flow's error, shared by every reach: the standard deviation of the log of the factor its flow is multiplied by |
+| `Stochastic_Reach_Sigma` | 0.2 | Each reach's own error (its rating curves'), the same way |
+| `Stochastic_Seed` | 0 | The same seed gives the same maps |
+
+A stochastic run maps a single flow event, so each event of a flow file (a
+forecast's median, minimum and maximum, or a user flow file's columns) gets a
+run and maps of its own, named after the flow file and the event, e.g.
+`GEOGLOWS_<DEM>_ARC_FloodForecast_<date>_median.tif`. A return period is a
+single event, and keeps its names.
+
+The flood extent map contains the
+percentage of the simulations that flood each cell, rounded down but at least 1
+where any does. The depth, water surface elevation and velocity maps, and the
+depths `estimate_consequences` gets, are the simulations' largest. FIST's
+inputs come from the flows, as without it.
 
 ## Running
 
@@ -652,6 +681,9 @@ It reads a few of the settings itself:
 * `Flood_WaterLC_and_STRM_Cells` and `Flood_Bathy_Mask` (`curve2flood_args`):
     the flood maps get the land cover, and the water mask, which nencarta then
     makes for them.
+* `Model_Type` (`curve2flood_args`): with `Stochastic`, each event of a flow
+    file is mapped on its own (see
+    [Stochastic flood maps](#stochastic-flood-maps)).
 * `parallel` (`fldpln_library_args`): not with nencarta's own `parallel`.
 
 nencarta's options that were the models' own settings now stop it with an

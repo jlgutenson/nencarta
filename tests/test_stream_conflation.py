@@ -19,8 +19,10 @@ from shapely.geometry import LineString, MultiLineString
 from nencarta.tasks.move_streams import _create_stream_info_table
 from nencarta.tasks.stream_conflation import (
     D8_OFFSETS,
+    PARTWAY_COL,
     ConflationSettings,
     FlowNetwork,
+    _stub_cells,
     conflate_to_flow_directions,
 )
 
@@ -117,6 +119,11 @@ def ds_of(result, reach_id):
     return int(result.streams.set_index("LINKNO").loc[reach_id, "DSLINKNO"])
 
 
+def partway_of(result, reach_id):
+    """The reach ``reach_id`` is flagged as draining into partway down (PARTWAY_COL), or -1."""
+    return int(result.streams.set_index("LINKNO").loc[reach_id, PARTWAY_COL])
+
+
 def assert_fldpln_contract(result, flowdir, tmp_path):
     """Every reach is one D8 path, drains into the reach it says it does, and the raster is exactly its cells."""
     raster = result.raster
@@ -142,8 +149,12 @@ def assert_fldpln_contract(result, flowdir, tmp_path):
             assert raster[cell] == rid
             labelled.add(cell)
         # Its downstream reach is the first one down its D8 path -- across the gap a reach that ends beside the
-        # river it joins leaves, and past any it enters only at their last few cells
+        # river it joins leaves, and past any it enters only at their last few cells (or nearer their last cell than
+        # their first, on its way to where the source network sends it). One flagged as draining into a reach
+        # partway down it (PARTWAY_COL) drains into that one
         stated, cell = int(row.DSLINKNO), step(cells[-1])
+        assert int(row[PARTWAY_COL]) in (-1, stated), \
+            f"reach {rid} is flagged as draining into {row[PARTWAY_COL]} partway down, but has downstream {stated}"
         gap = 0
         while stated != -1 and cell is not None and raster[cell] == 0 and gap < 30:
             cell, gap = step(cell), gap + 1
@@ -151,7 +162,8 @@ def assert_fldpln_contract(result, flowdir, tmp_path):
             passed, n = int(raster[cell]), 0
             while cell is not None and raster[cell] == passed:
                 cell, n = step(cell), n + 1
-            assert n <= 4, f"reach {rid} says it drains into {stated}, D8 says {passed}"
+            assert n <= 4 or n < int((raster == passed).sum()) - n, \
+                f"reach {rid} says it drains into {stated}, D8 says {passed}"
         below = int(raster[cell]) if cell is not None else 0
         assert below == max(stated, 0), f"reach {rid} says it drains into {stated}, D8 says {below or -1}"
     assert set(zip(*np.nonzero(raster))) == labelled
@@ -313,13 +325,14 @@ def test_a_tributary_the_dem_runs_beside_its_river_ends_where_it_comes_beside_it
 
 
 def test_a_reach_beside_a_smaller_one_keeps_its_cells(confluence, workspace_tmp):
-    # The same paths, with the tributary the larger river: the main stem's cells beside it stay
+    # The same paths, with the tributary the larger river: the main stem's cells beside it stay. The two meet where
+    # the DEM joins them, at row 22, so the main stem runs down to there and the reach below starts there
     src, flowdir, main, tributary = confluence(join=22)
     src.loc[src.LINKNO == 2, "order"] = 3
     result = conflate(src, flowdir)
 
     assert cells_of(result, 2)[-1] == (21, 21)
-    assert cells_of(result, 1)[-1] in {(14, 20), (15, 20)}
+    assert cells_of(result, 1)[-1] == (21, 20) and cells_of(result, 3)[0] == (22, 20)
     assert ds_of(result, 1) == 3 and ds_of(result, 2) == 3
     assert_fldpln_contract(result, flowdir, workspace_tmp)
 
@@ -454,6 +467,31 @@ def test_two_source_lines_on_one_channel_never_share_a_cell(river_east, workspac
     assert_fldpln_contract(result, flowdir, workspace_tmp)
 
 
+@pytest.mark.parametrize("joins_at", [None, 20])
+def test_a_short_flow_path_for_a_reach_without_cells_leaves_its_line_only_to_join_the_network(joins_at):
+    # A reach drawn east along row 5 with no cells of its own gets a flow path of free cells near its line. The D8
+    # path from near it turns away, south down column 5. Where it runs on into nothing (as into a quarry), the flow
+    # path stops within the search radius (100 m) of the line rather than following D8 the line's length away from
+    # it. Where it joins another reach at row 20, it runs on to there: that is where the reach's water goes
+    nrows = ncols = 40
+    down = np.full(nrows * ncols, -1, np.int64)
+    area = np.zeros(nrows * ncols)
+    for row in range(nrows - 1):
+        down[row * ncols + 5] = (row + 1) * ncols + 5
+        area[row * ncols + 5] = 0.01 * (row + 1)
+    owner = np.full(nrows * ncols, -1, np.int32)
+    if joins_at is not None:
+        owner[joins_at * ncols + 5:] = 7  # another reach's cells from row 20 down
+    cols_f = np.arange(5.5, 31.0)
+    rows_f = np.full(cols_f.size, 5.5)
+    stub = _stub_cells(rows_f, cols_f, 100.0, owner, np.ones(nrows * ncols, bool), area, down, nrows, ncols,
+                       np.full(nrows, CELL), CELL, cols_f.size)
+
+    rows, cols = np.divmod(stub, ncols)
+    assert stub.size >= 2 and (cols == 5).all()
+    assert rows.max() == (8 if joins_at is None else joins_at - 1)
+
+
 @pytest.fixture
 def siblings():
     """
@@ -513,22 +551,164 @@ def test_a_reach_entering_its_siblings_last_cells_drains_where_its_sibling_does(
     assert_fldpln_contract(result, flowdir, workspace_tmp)
 
 
-def test_a_reach_joining_its_sibling_mid_reach_is_its_tributary(siblings, workspace_tmp):
-    # The DEM joins the two fifteen cells above the lake: below there the river carries both
+def test_a_reach_joining_its_sibling_mid_reach_is_its_tributary_flagged_as_joining_partway(siblings, workspace_tmp):
+    # The DEM joins the two fifteen cells above the lake: below there the river carries both. The river ends at the
+    # lake, and nothing flows into its head, so no boundary can move to where they meet. ARC starts the tributary's
+    # water surface from the river's head, fourteen cells above where they meet, and the tributary is flagged
     src, flowdir, river, lake = siblings(join=15, lake=True)
     result = conflate(src, flowdir, lake_mask=lake)
 
     assert cells_of(result, 1)[-1] == (14, 21)
-    assert ds_of(result, 1) == 2
+    assert ds_of(result, 1) == 2 and partway_of(result, 1) == 2
+    assert partway_of(result, 2) == -1
+    assert_fldpln_contract(result, flowdir, workspace_tmp)
+
+
+def test_where_the_dem_joins_a_tributary_partway_down_a_reach_the_reach_below_starts_there(workspace_tmp):
+    # The source network has the tributary (1) join the river at row 30, two reaches down (4), but its D8 path meets
+    # the river at row 12, partway down reach 2. Draining into reach 2 there, it would start its water surface from
+    # reach 2's head, far upstream (ARC starts a reach's from the first cell of the reach it drains into): reach 3
+    # starts where they meet instead, as hydrographies have their junctions, and both drain into it
+    river = straight(0, 20, 39, 20)
+    tributary = straight(3, 28, 10, 21) + [(11, 21), (12, 20)]
+    flowdir = flowdir_for((40, 41), [river, tributary], exits={(39, 20): (1, 0)})
+    src = source([
+        (1, 4, line(straight(3, 28, 10, 21) + [(row, 21) for row in range(11, 30)] + [(30, 20)]), 1),
+        (2, 3, line(river[:21]), 2),
+        (3, 4, line(river[20:31]), 2),
+        (4, -1, line(river[30:]), 2),
+    ])
+    result = conflate(src, flowdir)
+
+    assert cells_of(result, 2)[-1] == (11, 20) and cells_of(result, 3)[0] == (12, 20)
+    assert ds_of(result, 1) == 3 and ds_of(result, 2) == 3 and ds_of(result, 3) == 4
+    assert_fldpln_contract(result, flowdir, workspace_tmp)
+
+
+def test_a_main_stem_reach_drawn_off_its_river_is_put_back_on_it(workspace_tmp):
+    # The source network has the river in three reaches, 1 into 2 into 3, but draws 2, a short one, down a gully beside
+    # the river that joins it at row 23, and 1 down the river to 3 (as relocation can leave it). Matched, 1 claims the
+    # river down to 3, and 2 sits on the gully with nothing draining into it, but carrying the river's flow: 2 takes
+    # the river from beside the start of its line (row 18) instead, and its gully is left off the network
+    river = straight(0, 20, 39, 20)
+    gully = straight(17, 26, 22, 21) + [(23, 20)]
+    flowdir = flowdir_for((40, 41), [river, gully], exits={(39, 20): (1, 0)})
+    src = source([
+        (1, 2, line(river[:23]), 3),
+        (2, 3, line(gully[1:-1]), 3),
+        (3, -1, line(river[23:]), 3),
+    ])
+    result = conflate(src, flowdir)
+
+    assert ds_of(result, 1) == 2 and ds_of(result, 2) == 3
+    assert cells_of(result, 1)[-1] == (17, 20) and cells_of(result, 2) == river[18:23]
+    assert all(result.raster[cell] == 0 for cell in gully[:-1])
+    assert_fldpln_contract(result, flowdir, workspace_tmp)
+
+
+def test_a_river_drawn_a_cell_or_two_above_where_its_tributary_joins_it_starts_there(workspace_tmp):
+    # The river's line starts two cells above where the tributary joins it, and nothing drains into those two: they
+    # are the river's line drawn on past the junction, and the river starts where the tributary joins it
+    river = straight(0, 20, 39, 20)
+    tributary = straight(2, 30, 2, 21) + [(2, 20)]
+    flowdir = flowdir_for((40, 41), [river, tributary], exits={(39, 20): (1, 0)})
+    result = conflate(source([(1, 2, line(tributary[:-1]), 1), (2, -1, line(river), 2)]), flowdir)
+
+    assert cells_of(result, 2)[0] == (2, 20) and ds_of(result, 1) == 2
+    assert result.raster[0, 20] == 0 and result.raster[1, 20] == 0
+    assert_fldpln_contract(result, flowdir, workspace_tmp)
+
+
+def test_a_junction_partway_down_a_reach_doesnt_hand_its_river_to_the_reach_above(workspace_tmp):
+    # The river runs in three reaches: 2 (120 km2) into 3 (220 km2) into 5. A tributary (4, 90 km2) joins 3 a cell
+    # below its head, so 3 starts there, at row 11. Another (1), which the source network sends into 5, joins 3 at
+    # row 18, far above its end. Moving 3's head down to row 18, fewer cells than its foot up, would hand reach 2 the
+    # river from row 11, where it carries 2 and 4's water (210 km2), nearer 3's area than 2's: 3 would be left with
+    # its lower half, and 4 would join 2 partway down. 5 takes 3's cells from row 18 down instead
+    river = straight(0, 20, 39, 20)
+    joins_high = straight(11, 30, 11, 21) + [(11, 20)]
+    joins_low = straight(18, 32, 18, 21) + [(18, 20)]
+    flowdir = flowdir_for((40, 41), [river, joins_high, joins_low], exits={(39, 20): (1, 0)})
+    src = source([
+        (1, 5, line(joins_low[:-1]), 1),
+        (2, 3, line(river[:10]), 2),
+        (3, 5, line(river[10:35]), 2),
+        (4, 3, line(joins_high[:-1]), 1),
+        (5, -1, line(river[35:]), 2),
+    ])
+    src["area"] = src.LINKNO.map({1: 40.0, 2: 120.0, 3: 220.0, 4: 90.0, 5: 300.0})
+    result = conflate(src, flowdir, area_col="area")
+
+    assert cells_of(result, 2)[-1] == (10, 20) and cells_of(result, 3)[0] == (11, 20)
+    assert cells_of(result, 3)[-1] == (17, 20) and cells_of(result, 5)[0] == (18, 20)
+    assert ds_of(result, 1) == 5 and ds_of(result, 4) == 3
+    assert_fldpln_contract(result, flowdir, workspace_tmp)
+
+
+@pytest.mark.parametrize("joins_at, flagged", [(13, False), (18, True)])
+def test_a_reach_draining_into_another_partway_down_is_flagged_unless_near_its_head(joins_at, flagged, workspace_tmp):
+    # As above, 3 starts at row 11, where 4 joins it, and its head can't move on down to where 1 joins it: those cells
+    # carry 2 and 4's water. Nor can its foot move up: the source network sends 1 into 3. 1 drains into 3 either way,
+    # starting its water surface from 3's head; seven cells (210 m) below it, it's flagged, two cells (60 m) below not
+    river = straight(0, 20, 39, 20)
+    joins_high = straight(11, 30, 11, 21) + [(11, 20)]
+    joins = straight(joins_at, 32, joins_at, 21) + [(joins_at, 20)]
+    flowdir = flowdir_for((40, 41), [river, joins_high, joins], exits={(39, 20): (1, 0)})
+    src = source([
+        (1, 3, line(joins[:-1]), 1),
+        (2, 3, line(river[:10]), 2),
+        (3, -1, line(river[10:]), 2),
+        (4, 3, line(joins_high[:-1]), 1),
+    ])
+    src["area"] = src.LINKNO.map({1: 40.0, 2: 120.0, 3: 260.0, 4: 90.0})
+    result = conflate(src, flowdir, area_col="area")
+
+    assert cells_of(result, 3)[0] == (11, 20) and ds_of(result, 4) == 3 and partway_of(result, 4) == -1
+    assert ds_of(result, 1) == 3 and partway_of(result, 1) == (3 if flagged else -1)
+    assert_fldpln_contract(result, flowdir, workspace_tmp)
+
+
+@pytest.mark.parametrize("beside_area, foot_moves", [(10.0, True), (100.0, False)])
+def test_a_junction_near_a_reachs_foot_moves_its_foot_though_another_reach_joins_the_reach_below(beside_area,
+                                                                                                 foot_moves,
+                                                                                                 workspace_tmp):
+    # The river runs in two reaches, 2 (100 km2) into 3, and a tributary (4) joins 3 at its first cell. Another (1, 20
+    # km2), which the source network sends into 3, joins 2 at row 25, five cells above its end and 25 below its head.
+    # 3 takes 2's cells from row 25 down: 4 then joins 3 five cells below its head, flagged as joining partway, where 1
+    # would have joined 2 twenty-five below its. Unless 4 is large: those five cells carry 2 and 1's water (120 km2),
+    # nearer 2's area than 3's (225 km2). 1 then drains into 3, where the source network sends it and five cells below
+    # where it joins the river, rather than into 2, twenty-five cells below 2's head
+    river = straight(0, 20, 39, 20)
+    above_foot = straight(25, 32, 25, 21) + [(25, 20)]
+    beside = straight(30, 32, 30, 21) + [(30, 20)]
+    flowdir = flowdir_for((40, 41), [river, above_foot, beside], exits={(39, 20): (1, 0)})
+    src = source([
+        (1, 3, line(above_foot[:-1]), 1),
+        (2, 3, line(river[:30]), 2),
+        (3, -1, line(river[30:]), 2),
+        (4, 3, line(beside[:-1]), 1),
+    ])
+    src["area"] = src.LINKNO.map({1: 20.0, 2: 100.0, 3: 125.0 + beside_area, 4: beside_area})
+    result = conflate(src, flowdir, area_col="area")
+
+    assert ds_of(result, 1) == 3 and partway_of(result, 1) == -1
+    if foot_moves:
+        assert ds_of(result, 4) == 3 and partway_of(result, 4) == 3
+        assert cells_of(result, 2)[-1] == (24, 20) and cells_of(result, 3)[0] == (25, 20)
+    else:
+        assert ds_of(result, 4) == 3 and partway_of(result, 4) == -1
+        assert cells_of(result, 2)[-1] == (29, 20) and cells_of(result, 3)[0] == (30, 20)
     assert_fldpln_contract(result, flowdir, workspace_tmp)
 
 
 def test_a_reach_the_source_network_sends_into_a_reachs_last_cells_joins_it(siblings, workspace_tmp):
+    # Not on into 3. Its line ends where it comes beside the river, fourteen cells below the river's head, so it's
+    # flagged as joining it partway
     src, flowdir, river, _ = siblings(join=29, tributary_ds=2)
     result = conflate(src, flowdir)
 
     assert cells_of(result, 1)[-1] == (14, 21)
-    assert ds_of(result, 1) == 2
+    assert ds_of(result, 1) == 2 and partway_of(result, 1) == 2
     assert_fldpln_contract(result, flowdir, workspace_tmp)
 
 
@@ -882,3 +1062,16 @@ def test_a_reach_carries_on_to_the_reach_below_as_far_as_its_line_ran_on_unmatch
                              np.zeros(n, np.bool_), ds, stin, stout, 100.0, CELL, np.array([unmatched_m, 0.0]))
 
     assert claim_end[0] == end
+
+
+def test_reaches_are_ordered_as_by_reach_then_distance_to_their_end():
+    """_down_each_reach, which orders the junction loops' cells, is np.lexsort((-to_end, label)) of the labelled
+    cells, ties in index order."""
+    from nencarta.tasks.stream_conflation import _down_each_reach
+    rng = np.random.default_rng(0)
+    label = rng.integers(-1, 6, 500)
+    to_end = rng.integers(0, 20, 500).astype(float)  # many ties
+    labelled = np.flatnonzero(label >= 0)
+
+    expected = labelled[np.lexsort((-to_end[labelled], label[labelled]))]
+    assert np.array_equal(_down_each_reach(label, to_end, 6), expected)

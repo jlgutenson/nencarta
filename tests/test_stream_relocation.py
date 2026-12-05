@@ -17,6 +17,7 @@ from shapely.geometry import LineString
 from nencarta.tasks.move_streams import fill_and_flow_directions
 from nencarta.tasks.stream_conflation import D8_OFFSETS
 from nencarta.tasks.stream_relocation import (
+    WHOLE_LINE_COLUMN,
     RelocationSettings,
     breach_dammed_rivers,
     relocate_misplaced_reaches,
@@ -127,6 +128,103 @@ def test_a_line_up_its_valley_side_is_moved_onto_its_river():
     # Drawn downstream to upstream: all but the head, which runs down the valley side from the line's first cell
     assert set(rows[:-9]) == {RIVER}
     assert cols.max() >= COLS - 10
+
+
+def test_a_line_up_its_valley_side_is_moved_onto_its_river_though_the_dem_leaves_its_bed_pitted():
+    # As a lidar DEM leaves a river's bed rough: two of every three cells down the river are pits 0.4 m deep, which
+    # the fill raises. Filled, the bed still lies a metre below the valley sides two cells away
+    dem = valley()
+    dem[RIVER, np.arange(COLS) % 3 != 0] -= 0.4
+    filled = fill(dem)
+    assert (filled[RIVER] > dem[RIVER] + 0.05).mean() > 0.6
+    src = network([(1, -1, line((RIVER - 8, 5), (RIVER - 8, COLS - 5)), 15.0)])
+    rows, _ = cells_of(relocate(src, dem, filled=filled).geometry[0])
+    assert set(rows[:-9]) == {RIVER}
+
+
+def test_a_line_that_strays_up_the_bank_moves_onto_its_river():
+    # On the river but for 30 cells 4 cells up the bank: over the whole reach its path is on the channel only some 15
+    # points more than the line, and no longer than it; where they are apart, the line is off the channel and the
+    # path on it
+    src = network([(1, -1, line((RIVER, 5), (RIVER, 85), (RIVER - 4, 90), (RIVER - 4, 115), (RIVER, 120),
+                                (RIVER, COLS - 5)), 15.0)])
+    rows, cols = cells_of(relocate(src, valley()).geometry[0])
+    assert set(rows[(cols >= 85) & (cols <= 120)]) == {RIVER}
+    held = relocate(src, valley(), settings=RelocationSettings(apart_channel_gain=None))
+    assert held.geometry[0].equals(src.geometry[0])
+
+
+def test_a_line_that_runs_well_above_its_river_for_a_stretch_moves_onto_it():
+    # The same line, its stretch 2 m up the bank, with the channel test told to see no difference there (as looked at
+    # past a wide river's banks, the bank can show as channel): it runs above the river, as high as a channel is deep
+    # and more, so it is up the channel's side
+    src = network([(1, -1, line((RIVER, 5), (RIVER, 85), (RIVER - 4, 90), (RIVER - 4, 115), (RIVER, 120),
+                                (RIVER, COLS - 5)), 15.0)])
+    rows, cols = cells_of(relocate(src, valley(), settings=RelocationSettings(apart_channel_gain=2.0)).geometry[0])
+    assert set(rows[(cols >= 85) & (cols <= 120)]) == {RIVER}
+
+
+def pond_and_line(up):
+    """A sill at column 150 ponds the valley above it, to 47.03 m: filled, the path runs across a flat that shows no
+    channel. The line runs ``up`` cells up the valley side from column 110 to 145. Its source network, the DEM, and
+    the DEM filled with its D8 pointers."""
+    dem = valley()
+    dem[RIVER - 12:RIVER + 13, 150] = 47.03
+    filled, flowdir = fill_and_flow_directions(dem, np.ones(dem.shape, bool), GT, utm_wkt())
+    src = network([(1, -1, line((RIVER, 60), (RIVER, 105), (RIVER - up, 110), (RIVER - up, 145), (RIVER, 150),
+                                (RIVER, COLS - 5)), 15.0)])
+    return src, dem, filled, flowdir
+
+
+def test_a_line_well_above_a_path_through_a_pond_moves_onto_it():
+    # 8 cells up, 4 m above the pond's floor: above its brim but for its last 6 cells, where the floor is lowest
+    src, dem, filled, flowdir = pond_and_line(8)
+
+    def run(settings):
+        return relocate_misplaced_reaches(src, flowdir, filled, dem, GT, utm_wkt(), "riverId", "nextRiverId", "area",
+                                          settings=settings).geometry[0]
+
+    rows, cols = cells_of(run(None))
+    beside = (cols >= 112) & (cols <= 143)
+    assert beside.sum() >= 20 and (np.abs(rows[beside] - RIVER) <= 2).all()
+    assert run(RelocationSettings(meander_max_rise_m=np.inf)).equals(src.geometry[0])
+
+
+def test_a_line_high_up_its_valley_side_moves_onto_its_river_though_neither_shows_a_channel():
+    # A valley floor 21 cells wide and flat across, with no channel the DEM shows and no pond, between sides rising
+    # 1 m a cell. The line runs 8 cells up the side, 8 m above the floor: further above it than a DEM's errors reach
+    rows, cols = np.mgrid[0:ROWS, 0:COLS]
+    dem = 50.013 - 0.05 * cols + 1.0 * np.maximum(np.abs(rows - RIVER) - 10, 0)
+    src = network([(1, -1, line((RIVER - 18, 5), (RIVER - 18, COLS - 5)), 15.0)])
+    out_rows, out_cols = cells_of(relocate(src, dem).geometry[0])
+    beside = (out_cols >= 20) & (out_cols <= COLS - 20)
+    assert beside.sum() >= 20 and (np.abs(out_rows[beside] - RIVER) <= 10).all()
+    held = relocate(src, dem, settings=RelocationSettings(clear_rise_m=np.inf))
+    assert held.geometry[0].equals(src.geometry[0])
+
+
+def test_a_line_across_the_pond_its_path_runs_through_stays_where_it_is():
+    # 4 cells up, 2 m above the pond's floor and 1.5 m under its brim: the line crosses the same filled ground as the
+    # path, where the DEM can't say which of them the river runs along (as on FABDEM, whose valley floors are pitted
+    # metres deep), however high above the path's cells it runs
+    src, dem, filled, flowdir = pond_and_line(4)
+    out = relocate_misplaced_reaches(src, flowdir, filled, dem, GT, utm_wkt(), "riverId", "nextRiverId", "area")
+    assert out.geometry[0].equals(src.geometry[0])
+
+
+def test_a_line_up_the_bank_of_a_wide_river_moves_onto_it():
+    # A bed 5 cells wide, only 0.14 m lower in the middle than at its edges, between banks rising 0.5 m a cell: two
+    # cells from anywhere on it is still bed. Looked at as far away as the river is expected to be wide (1.1 m per
+    # square root of km2: 150 m, 5 cells), the whole bed is below its banks. The line runs a cell up the bank, 0.64 m
+    # above the middle of the bed: not high enough to be off a channel the DEM doesn't show
+    rows, cols = np.mgrid[0:ROWS, 0:COLS]
+    off = np.abs(rows - RIVER)
+    dem = 50.013 - 0.05 * cols + 0.07 * np.minimum(off, 2) + 0.5 * np.maximum(off - 2, 0)
+    src = network([(1, -1, line((RIVER - 3, 5), (RIVER - 3, COLS - 5)), 18_600.0)])
+    out_rows, _ = cells_of(relocate(src, dem).geometry[0])
+    assert set(out_rows[:-9]) <= set(range(RIVER - 2, RIVER + 3))
+    narrow = relocate(src, dem, settings=RelocationSettings(width_per_sqrt_km2=0.0))
+    assert narrow.geometry[0].equals(src.geometry[0])
 
 
 def test_a_line_on_its_river_stays_where_it_is():
@@ -255,13 +353,14 @@ def gully(dem, row, col0, col1):
 ])
 def test_a_moved_reach_whose_path_runs_on_past_the_next_reachs_start_ends_at_it(next_line, dem):
     # Reach 1 is drawn up the valley side to where reach 2 starts. Its path down the river passes reach 2's start 3
-    # cells off; it ends there, and keeps its line from there to reach 2
+    # cells off; it ends there, and keeps its line from there to reach 2. Reach 2 is held where it is drawn: its start
+    # up the bank would otherwise move it onto the river (see test_a_line_that_strays_up_the_bank_moves_onto_its_river)
     src = network([
         (1, 2, line((RIVER - 8, 5), (RIVER - 8, 95), (RIVER - 3, 100)), 8.0),
         (2, 3, line(*next_line), 20.0),
         (3, -1, line(next_line[-1], (RIVER, next_line[-1][1] + 1), (RIVER, COLS - 5)), 25.0),
     ])
-    out = relocate(src, dem).set_index("riverId")
+    out = relocate(src, dem, settings=RelocationSettings(apart_channel_gain=None)).set_index("riverId")
     drawn = src.set_index("riverId")
     assert out.geometry[2].equals(drawn.geometry[2])  # on a channel, it stays
     rows, cols = cells_of(out.geometry[1])
@@ -287,7 +386,8 @@ def test_a_reach_whose_path_runs_away_from_the_end_of_its_line_stays():
 def test_rows_keep_their_columns_and_drawing_direction():
     src = network([(1, -1, line((RIVER - 8, 5), (RIVER - 8, COLS - 5)), 15.0)])
     out = relocate(src, valley())
-    assert list(out.columns) == list(src.columns)
+    # and whether the burn may cut each line all along (see move_streams._line_cells)
+    assert list(out.columns) == list(src.columns) + [WHOLE_LINE_COLUMN]
     assert out["name"].tolist() == ["r1"]
     first, last = shapely.get_coordinates(out.geometry[0])[[0, -1]]
     assert first[0] > last[0]  # still drawn downstream (east) to upstream
@@ -351,7 +451,7 @@ def test_a_line_cutting_across_the_neck_of_a_bend_moves_onto_the_bend():
     src = network([(1, -1, line((RIVER, 40), (RIVER, 160)), 15.0)])
     out_rows, _ = cells_of(relocate(src, dem, filled=fill(dem)).geometry[0])
     assert out_rows.min() <= RIVER - 12
-    held = relocate(src, dem, filled=fill(dem), settings=RelocationSettings(bend_channel_gain=None))
+    held = relocate(src, dem, filled=fill(dem), settings=RelocationSettings(apart_channel_gain=None))
     assert held.geometry[0].equals(src.geometry[0])
 
 

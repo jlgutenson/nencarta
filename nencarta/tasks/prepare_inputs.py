@@ -23,6 +23,7 @@ from nencarta.tasks import (
     make_stream_raster,
     make_water_mask,
     remove_old_forecast_files,
+    split_flow_events,
 )
 from nencarta.workspace import Workspace
 
@@ -96,7 +97,13 @@ def prepare_inputs_for_dem(workspace: Workspace) -> ModelConfig:
     mapper_configs = []
     fist_inputs = []
     for flow_file in flow_files:
-        mapper_configs.append(define_mapper_configs(workspace, flow_file))
+        # A stochastic run maps a single event, so a flow file with several gets a run for each (and FIST, which
+        # reads the flows rather than the maps, still gets the flow file itself)
+        events = split_flow_events(workspace, flow_file)
+        if events:
+            mapper_configs.extend(define_mapper_configs(workspace, flow_file, event) for event in events)
+        else:
+            mapper_configs.append(define_mapper_configs(workspace, flow_file))
         if configs.make_fist_inputs:
             fist_inputs.extend(get_fist_inputs(workspace, flow_file))
 

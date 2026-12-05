@@ -15,6 +15,7 @@ from .flow_files import (
     make_flow_file_from_forecast,
     make_return_period_flow_file,
     remove_old_forecast_files,
+    split_flow_events,
 )
 from .make_bathy_water_mask import make_depth_mask, make_water_mask
 from .make_flow_file_from_reanalysis import make_flood_flow_file_from_base_max_file
@@ -65,5 +66,6 @@ __all__ = [
     "run_fldpln_library",
     "run_mapper_bathymetry",
     "run_mapper_floodmaps",
+    "split_flow_events",
     "unbuffer_maps",
 ]

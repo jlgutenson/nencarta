@@ -8,11 +8,68 @@ from nencarta import download_forecasts as ForecastFlows
 from nencarta.core.configs import NencartaConfig
 from nencarta.core.vector import Vector
 from nencarta.logger import LOG
-from nencarta.tasks.configs import flood_map_paths, forecast_postfix
+from nencarta.tasks.configs import FlowEvent, flood_map_paths, forecast_postfix
 from nencarta.workspace import Workspace
 
 # The date, and for NWM the hour, of the forecast a flood map's name says it was made for
 _FORECAST_IN_NAME = re.compile(r"Forecast_(\d{8})(?:_([^._]+))?")
+# What can't be in a flow event's name in file names
+_NOT_IN_EVENT_NAME = re.compile(r"[^\w-]+")
+
+
+def _is_parquet(path: Path) -> bool:
+    return path.suffix.lower() in (".parquet", ".pq")
+
+
+def event_names(columns: list) -> list[str]:
+    """The names a flow file's events (its flow ``columns``) are given in file names: each column's name with
+    anything but letters, digits, '_' and '-' made '_', or its number when that leaves nothing, and its number
+    after it where two would be the same."""
+    names = []
+    for number, column in enumerate(columns, 1):
+        name = _NOT_IN_EVENT_NAME.sub("_", str(column)).strip("_") or f"event{number}"
+        names.append(f"{name}_{number}" if name in names else name)
+    return names
+
+
+def split_flow_events(workspace: Workspace, flow_file: Path) -> list[FlowEvent]:
+    """
+    With Model_Type Stochastic (curve2flood_args), which maps a single flow event many times, a flow file of each of
+    ``flow_file``'s events, when it has several, such as a forecast's median, minimum and maximum: the reach IDs and
+    that event's flows. Curve2Flood reads every column after the first as an event. They are written in FLOW_Folder,
+    as CSV or Parquet as ``flow_file`` is, again on each run. Otherwise, or with a single event, there are none, and
+    ``flow_file`` is mapped as it is.
+    """
+    configs = workspace.configs
+    if not configs.stochastic:
+        return []
+
+    flow_file = Path(flow_file)
+    if not flow_file.exists():
+        raise FileNotFoundError(f"The flow file {flow_file} doesn't exist.")
+
+    table = pd.read_parquet(flow_file) if _is_parquet(flow_file) else pd.read_csv(flow_file)
+    if table.shape[1] <= 2:
+        return []
+
+    # A forecast's flow file is the DEM's own, in FLOW_Folder; a user flow file can be mapped on several DEMs, which
+    # each write their own events
+    in_flow_folder = flow_file.resolve().parent == workspace.FLOW_Folder.resolve()
+    prefix = "" if in_flow_folder or configs.short_file_names else f"{workspace.FileName}_"
+    workspace.FLOW_Folder.mkdir(parents=True, exist_ok=True)
+    events = []
+    for column, name in enumerate(event_names(list(table.columns[1:])), 1):
+        event_file = workspace.FLOW_Folder / f"{prefix}{flow_file.stem}_{name}{flow_file.suffix}"
+        flows = table.iloc[:, [0, column]]
+        if _is_parquet(flow_file):
+            flows.to_parquet(event_file, index=False)
+        else:
+            flows.to_csv(event_file, index=False)
+        events.append(FlowEvent(name, event_file))
+
+    LOG.info(f"Model_Type Stochastic maps a single flow event, so each of the {len(events)} events of {flow_file} is "
+             f"mapped on its own.")
+    return events
 
 def _forecast_flow_file(workspace: Workspace, forecastdate, forecasthour) -> Path:
     """The forecast flow file of one forecast."""
