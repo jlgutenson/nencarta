@@ -238,11 +238,12 @@ flowchart TD
     off("Does the DEM show the path is the river<br/>and the line isn't?") -- yes --> long
     long("Is the path about as long<br/>as the line?")
     move(["Move the reach onto its path"])
-    long -- yes --> river
+    long -- yes --> coarse
     long -- no --> above("Does the line run well above<br/>the path?")
-    above -- yes --> river("Is the path its river,<br/>or does it lead on to the next reach?")
+    above -- yes --> coarse("On a coarse DEM, can the DEM<br/>be trusted along the path?")
+    coarse -- yes --> river("Is the path its river,<br/>or does it lead on to the next reach?")
     river -- yes --> move
-    off & above & river -- no --> keep(["Keep the line"])
+    off & above & coarse & river -- no --> keep(["Keep the line"])
 ```
 
 * **The path is the river and the line isn't**: at least half of the path's
@@ -261,7 +262,7 @@ flowchart TD
     isn't mostly channel there, the line moves only where it runs 7.5 m or more
     above the path, or 1.5 m above a path through a pond the fill leveled; not
     where the line crosses ground the fill raised too, where the DEM can't say
-    where the river runs.
+    where the river runs, and not on a coarse DEM (below).
 * **About as long**: the path is at least 90% as long as the stretch of line it
     stands for. A flow path following the same course as the line is up to 8%
     longer than it, so a shorter one cuts across meanders the DEM is too coarse to
@@ -270,6 +271,14 @@ flowchart TD
     bank, a valley side or a spur and comes back is longer than its river
     without meandering, while meanders lie on the floodplain, about as low as a
     path cutting across them.
+* **On a coarse DEM** (cells over 11 m: 0.5" and coarser): such a DEM can
+    show a channel that isn't there, under trees, between buildings, or where the
+    fill leveled the ground. A reach keeps its line where its path, off the line,
+    rises and falls 3 m per km or more (a channel only falls). A river narrower
+    than two cells also keeps its line where the line falls 4% or more, or where
+    the path, flooded 1 m deep, covers more than half the area the line does.
+    The flood test is skipped where less than 20% of the ground nearby is tree
+    cover (ESA WorldCover).
 * **Its river**: the path drains at least half of what the reach does and ends
     near the line's end (within the distance the paths are traced), or it leads
     on into the reach it flows into: down its flow path, it reaches that reach's

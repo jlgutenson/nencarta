@@ -181,7 +181,9 @@ it the DEM's nodata value, and other big water the streams flow into in
     floodplain, onto the flow path their lines drain along, so they are burned
     and moved there instead (see [Relocating misplaced streams](methods.md#relocating-misplaced-streams)). A reach moves only
     where the DEM shows a channel along that path that its line misses, and the
-    path doesn't cut the meanders of a line on the floodplain. Needs the streams' drainage area
+    path doesn't cut the meanders of a line on the floodplain. On a DEM with cells
+    over 11 m, a reach also keeps its line where the DEM can't be trusted along its
+    path. Needs the streams' drainage area
     (`area_km2_field` or `area_m2_field`; NHDPlus has it as `TotDASqKM`), and stops the run without it. The
     relocated network is saved as `StrmShp_relocated` when any line changed.
 
