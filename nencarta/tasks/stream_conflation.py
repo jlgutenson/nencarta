@@ -2371,6 +2371,11 @@ def _skipped_reaches_on_their_river(cells: np.ndarray, label: np.ndarray, drawn:
             elif joins.get(r):
                 heir, joint = max(joins[r], key=lambda join: (source.area[join[0]], join[0]))
                 start = int(np.flatnonzero(reach_cells[ra:rb] == joint)[0]) + ra
+                # R's cells above the heir's joint leave the network: not where another reach drains into them, which
+                # would then drain into no reach, an outlet partway down the network
+                if any(w != heir and int(np.flatnonzero(reach_cells[ra:rb] == c)[0]) + ra < start
+                       for w, c in joins[r]):
+                    continue
             change = (idx[a + k:b], r, idx[ra:start], idx[start:rb] if r != d else idx[rb:rb], heir)
             break
 

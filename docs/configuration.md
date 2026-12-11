@@ -77,12 +77,12 @@ it the DEM's nodata value, and other big water the streams flow into in
     `flowline` is not given.
 
 * <a id="json-stream_id_field"></a>`stream_id_field` (text): Attribute with each reach's ID, which flows are
-    matched to. Default `LINKNO` for GEOGLOWS, `COMID` for NWM; required for
-    a `CUSTOM` source.
+    matched to. Default `riverId` for GEOGLOWS V3, `LINKNO` for GEOGLOWS V2,
+    `COMID` for NWM; required for a `CUSTOM` source.
 
 * <a id="json-downstream_id_field"></a>`downstream_id_field` (text): Attribute with the ID of the reach
-    downstream. Default `DSLINKNO` for GEOGLOWS, `TOCOMID` for NWM; required
-    for a `CUSTOM` source.
+    downstream. Default `nextRiverId` for GEOGLOWS V3, `DSLINKNO` for
+    GEOGLOWS V2, `TOCOMID` for NWM; required for a `CUSTOM` source.
 
 * <a id="json-StrmOrder_Field"></a>`StrmOrder_Field` (text): Attribute with each reach's stream order. Used by
     `StrmOrder_Lower` and `StrmOrder_Upper`, and to favour bigger rivers when
@@ -181,7 +181,9 @@ it the DEM's nodata value, and other big water the streams flow into in
     floodplain, onto the flow path their lines drain along, so they are burned
     and moved there instead (see [Relocating misplaced streams](methods.md#relocating-misplaced-streams)). A reach moves only
     where the DEM shows a channel along that path that its line misses, and the
-    path doesn't cut the meanders of a line on the floodplain. Needs the streams' drainage area
+    path doesn't cut the meanders of a line on the floodplain. On a DEM with cells
+    over 11 m, a reach also keeps its line where the DEM can't be trusted along its
+    path. Needs the streams' drainage area
     (`area_km2_field` or `area_m2_field`; NHDPlus has it as `TotDASqKM`), and stops the run without it. The
     relocated network is saved as `StrmShp_relocated` when any line changed.
 
@@ -221,10 +223,15 @@ file): return period flows (`rp2` to `rp100`), flow duration curve flows
 50 m³/s). The flood maps are then made for forecast flows, return period flows
 or your own flows.
 
-* <a id="json-streamflow_source"></a>`streamflow_source` (text, default `GEOGLOWS_V2`): Where the flows come
-    from: `GEOGLOWS_V2`, `NWM_short_range`, `NWM_medium_range`,
-    `NWM_long_range` or `CUSTOM`. `GEOGLOWS` still means GEOGLOWS V2, and
-    its files are still named `GEOGLOWS_...`. A `CUSTOM` source downloads
+* <a id="json-streamflow_source"></a>`streamflow_source` (text, default `GEOGLOWS_V3`): Where the flows come
+    from: `GEOGLOWS_V3`, `GEOGLOWS_V2`, `NWM_short_range`, `NWM_medium_range`,
+    `NWM_long_range` or `CUSTOM`. GEOGLOWS V3, the River Forecast System v3,
+    takes the flow statistics from the return periods and flow duration
+    curves it publishes (`s3://river-forecast-system-v3/retrospective/`) for
+    the reaches of its stream network (`riverId`, `nextRiverId`); it has no
+    forecasts yet, so map its `return_periods`, or forecasts with GEOGLOWS
+    V2 or NWM. `GEOGLOWS` still means GEOGLOWS V2, and its files are still
+    named `GEOGLOWS_...`; GEOGLOWS V3's are `GEOGLOWS_V3_...`. A `CUSTOM` source downloads
     nothing: it needs `stream_id_field` and `downstream_id_field`, and takes
     the flow statistics from `reanalysis_file`, or from `return_period_file`
     (with `fdc_file` for `p_exceed` flows). Its flood maps are made from
@@ -242,9 +249,11 @@ or your own flows.
     mode: CSV files with the reach ID in the first column and flows (m³/s) in the
     others. Each gets its own flood maps.
 
-* <a id="json-return_periods"></a>`return_periods` (list of integers): Return periods to map in
-    `return_period` mode: any of 2, 5, 10, 25, 50 and 100. GEOGLOWS or
-    `CUSTOM` only.
+* <a id="json-return_periods"></a>`return_periods` (list of numbers): Return periods to map in
+    `return_period` mode: any of 2, 5, 10, 25, 50 and 100 (and 1.5 for
+    GEOGLOWS V3), or, with your own `return_period_file` (or
+    `reanalysis_file`), any of its return periods. Each is named `rp<N>`:
+    `rp2`, `rp1.5`. GEOGLOWS or `CUSTOM` only.
 
 * <a id="json-reanalysis_file"></a>`reanalysis_file` (path): A flow statistics file to use instead of building
     one: a CSV with a `COMID` column of reach IDs, the columns named by
@@ -255,13 +264,18 @@ or your own flows.
     GEOGLOWS': a local path or URL (`s3://`, `https://`) to a CSV, Parquet,
     Zarr or NetCDF file. Zarr and NetCDF files need `river_id` and
     `return_period` dimensions; CSV and Parquet files need a `river_id` (or
-    `stream_id_field`) column and `rp<N>` columns. GEOGLOWS or `CUSTOM`
-    only.
+    `stream_id_field`) column and `rp<N>` columns. GEOGLOWS V3's
+    `recurrence_interval` and `riverId` dimensions are read as these too.
+    GEOGLOWS or `CUSTOM` only.
 
 * <a id="json-return_period_variables"></a>`return_period_variables` (list of text): Variables of the return period
     dataset to read; where there are several, the highest flow is used. Default:
-    every variable with `river_id` and `return_period` dimensions (for
-    GEOGLOWS, `gumbel`, `gumbel_hourly` and `gumbel_daily`).
+    for GEOGLOWS V3, `gumbel_hourly` if the dataset has it, as its published
+    return periods and copies of them do (Gumbel fit to the hourly annual
+    maxima; it also publishes `lognormal`, `logpearson3` and `weibull`, each
+    `_hourly` and `_daily`); otherwise every variable with
+    `river_id` and `return_period` dimensions (for GEOGLOWS V2, `gumbel`,
+    `gumbel_hourly` and `gumbel_daily`).
 
 * <a id="json-include_fdc"></a>`include_fdc` (true/false, default true): Add flow duration curve flows
     (`p_exceed_0`, `p_exceed_5`, ... `p_exceed_100` and `p_exceed_1`) to
@@ -270,8 +284,9 @@ or your own flows.
 * <a id="json-fdc_file"></a>`fdc_file` (text): Flow duration curves to use instead of GEOGLOWS', read
     like `return_period_file`, with a `p_exceed` dimension (in percent) or
     `p_exceed_<P>` columns for every exceedance listed under `include_fdc`.
-    Unlike GEOGLOWS' curves, which fall back to the daily flows when they can't
-    be read, a file that can't be read is an error.
+    Unlike GEOGLOWS V2's curves, which fall back to the daily flows when they
+    can't be read, a file (or GEOGLOWS V3's curves) that can't be read is an
+    error.
 
 * <a id="json-fdc_variable"></a>`fdc_variable` (text): Variable of the flow duration curve dataset to read.
     Default: `hourly_annual`, or the dataset's only variable.

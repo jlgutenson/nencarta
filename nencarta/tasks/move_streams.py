@@ -1274,6 +1274,13 @@ def _no_area_message(source_gdf: gpd.GeoDataFrame, configs) -> str:
             f"Set one of them to a column the lines have (NHDPlus: area_km2_field 'TotDASqKM'; GEOGLOWS: "
             f"area_m2_field 'DSContArea'), or turn relocate_misplaced_streams off.")
 
+def _land_reader(workspace: Workspace):
+    """A function reading the land cover, for relocation to read only if it needs it; None without the file."""
+    if not workspace.LAND_File.exists():
+        return None
+    return lambda: Raster(workspace.LAND_File).read_array()
+
+
 def relocate_misplaced_streams(workspace: Workspace, source_gdf: gpd.GeoDataFrame, dem_raster: Raster,
                                derived: bool = False, dem: np.ndarray | None = None) -> gpd.GeoDataFrame:
     """
@@ -1317,7 +1324,7 @@ def relocate_misplaced_streams(workspace: Workspace, source_gdf: gpd.GeoDataFram
     filled_array[~valid] = np.nan
     streams = relocate_misplaced_reaches(gdf, flowdir_array, filled_array, ground, dem_raster.geotransform,
                                          dem_raster.projection, configs.stream_id_field, configs.downstream_id_field,
-                                         area_col, valid_mask=valid)
+                                         area_col, valid_mask=valid, land=_land_reader(workspace))
     streams = streams.drop(columns=["__area_km2"], errors="ignore")
     changed = ~streams.geometry.geom_equals(source_gdf.geometry).to_numpy()
     if not changed.any():

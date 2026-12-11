@@ -406,7 +406,7 @@ def define_mapper_configs(workspace: Workspace, flow_file: Path, event: FlowEven
                                           legacy=f"{configs.streamflow_source.file_prefix}_ARC_Input_{workspace.FileName}{configs.floodmap_id}{postfix}.{config_ext}")
     elif configs.floodmap_mode == FloodMapMode.RETURN_PERIOD:
         return_period = next((rp for rp in configs.return_periods if workspace.return_period_flow_file(rp) == Path(flow_file)), None)
-        postfix = f"_rp{return_period}" if return_period is not None else f"_{flow_file.stem.rsplit('_')[-1]}"
+        postfix = f"_rp{return_period:g}" if return_period is not None else f"_{flow_file.stem.rsplit('_')[-1]}"
         postfix += event_name
         config_path = workspace.file_path(workspace.ARC_Folder, 'ARC_Input', config_ext, 'source', suffix=postfix,
                                           legacy=f"{configs.streamflow_source.file_prefix}_ARC_Input_{workspace.FileName}{postfix}.{config_ext}")

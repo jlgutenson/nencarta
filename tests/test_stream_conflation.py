@@ -606,6 +606,30 @@ def test_a_main_stem_reach_drawn_off_its_river_is_put_back_on_it(workspace_tmp):
     assert_fldpln_contract(result, flowdir, workspace_tmp)
 
 
+def test_a_reach_drawn_off_its_river_keeps_its_place_where_moving_it_would_cut_off_a_tributary(workspace_tmp):
+    # As above, 2 is drawn down a gully beside the river, but two tributaries drain into the gully: 4, the larger,
+    # low down, and 5 higher up. Put back on the river, 2 would leave the gully above 4's junction off the network, and
+    # 5 draining into no reach, an outlet partway down the network. So 2 stays on the gully, and both drain into it
+    river = straight(0, 20, 39, 20)
+    gully = straight(17, 26, 22, 21) + [(23, 20)]
+    smaller = straight(19, 33, 19, 25) + [(19, 24)]
+    larger = straight(21, 40, 21, 23) + [(21, 22)]
+    flowdir = flowdir_for((40, 41), [river, gully, larger, smaller], exits={(39, 20): (1, 0)})
+    src = source([
+        (1, 2, line(river[:23]), 3),
+        (2, 3, line(gully[1:-1]), 3),
+        (3, -1, line(river[23:]), 3),
+        (4, 2, line(larger[:-1]), 1),
+        (5, 2, line(smaller[:-1]), 1),
+    ])
+    src["area"] = [300.0, 310.0, 320.0, 6.0, 3.0]
+    result = conflate(src, flowdir, area_col="area")
+
+    assert ds_of(result, 4) == 2 and ds_of(result, 5) == 2 and ds_of(result, 2) == 3
+    assert all(ds_of(result, r) >= 0 for r in (1, 2, 4, 5))
+    assert_fldpln_contract(result, flowdir, workspace_tmp)
+
+
 def test_a_river_drawn_a_cell_or_two_above_where_its_tributary_joins_it_starts_there(workspace_tmp):
     # The river's line starts two cells above where the tributary joins it, and nothing drains into those two: they
     # are the river's line drawn on past the junction, and the river starts where the tributary joins it

@@ -56,6 +56,7 @@ from nencarta.core.defaults import (
     DEFAULT_CURVE2FLOOD_ARGS,
     DEFAULT_FLDPLN_LIBRARY_ARGS,
     FLOW_FIELD_OPTIONS,
+    GEOGLOWS_V3_RETURN_PERIODS,
     VALID_RETURN_PERIODS,
 )
 from nencarta.core.enumerations import FloodMapMode, Mapper, StreamflowSource
@@ -65,6 +66,7 @@ from nencarta.workspace import FILE_BLURBS, WORKSPACE_FOLDERS, Workspace
 settings = QSettings("NenCarta", "FloodSimulationGUI")
 
 STREAMFLOW_SOURCE_LABELS = {
+    "GEOGLOWS V3": str(StreamflowSource.GEOGLOWS_V3),
     "GEOGLOWS V2": str(StreamflowSource.GEOGLOWS_V2),
     "NWM Short Range": str(StreamflowSource.NWM_SHORT_RANGE),
     "NWM Medium Range": str(StreamflowSource.NWM_MEDIUM_RANGE),
@@ -230,7 +232,8 @@ UNDERLYING_CHOICE_NAMES = {
 
 
 def _streamflow_label(value):
-    """The streamflow source's label, from a label or a config value ('GEOGLOWS' is GEOGLOWS V2)."""
+    """The streamflow source's label, from a label or a config value ('GEOGLOWS' is GEOGLOWS V2; unknown ones are the
+    first, GEOGLOWS V3)."""
     if value in STREAMFLOW_SOURCE_LABELS:
         return value
     try:
@@ -536,16 +539,16 @@ class MultiFilePicker(QWidget):
 
 
 class ReturnPeriodPicker(QWidget):
-    """A checkbox for each return period."""
+    """A checkbox for each return period: GEOGLOWS V2's and NWM's, and GEOGLOWS V3's 1.5 years."""
     def __init__(self, selected=None):
         super().__init__()
-        selected = {int(value) for value in (selected or [])}
+        selected = {float(value) for value in (selected or [])}
         self.checkboxes = {}
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
-        for period in VALID_RETURN_PERIODS:
-            checkbox = QCheckBox(str(period))
+        for period in sorted(set(VALID_RETURN_PERIODS) | set(GEOGLOWS_V3_RETURN_PERIODS)):
+            checkbox = QCheckBox(f"{period:g}")
             checkbox.setChecked(period in selected)
             self.checkboxes[period] = checkbox
             layout.addWidget(checkbox)
@@ -555,7 +558,7 @@ class ReturnPeriodPicker(QWidget):
         return [period for period, checkbox in self.checkboxes.items() if checkbox.isChecked()]
 
     def set_values(self, values):
-        values = {int(value) for value in (values or [])}
+        values = {float(value) for value in (values or [])}
         for period, checkbox in self.checkboxes.items():
             checkbox.setChecked(period in values)
 
@@ -1780,7 +1783,9 @@ class FloodSimulationGUI(QMainWindow):
                 "NenCarta builds each reach's flow statistics from the streamflow source. A flow statistics file "
                 "and flow duration curves of your own are optional.")
             placeholders = ("COMID (default for NWM)", "TOCOMID (default for NWM)") if self._is_nwm() else \
-                ("LINKNO (default for GEOGLOWS)", "DSLINKNO (default for GEOGLOWS)")
+                ("riverId (default for GEOGLOWS V3)", "nextRiverId (default for GEOGLOWS V3)") \
+                if self._source() == str(StreamflowSource.GEOGLOWS_V3) else \
+                ("LINKNO (default for GEOGLOWS V2)", "DSLINKNO (default for GEOGLOWS V2)")
         self.input_fields["stream_id_field"].setPlaceholderText(placeholders[0])
         self.input_fields["downstream_id_field"].setPlaceholderText(placeholders[1])
 
