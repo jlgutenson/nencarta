@@ -17,9 +17,12 @@ from nencarta._constants import (
     GEOGLOWS_DAILY_URL,
     GEOGLOWS_FDC_URL,
     GEOGLOWS_RETURN_PERIODS_URL,
+    GEOGLOWS_V3_FDC_URL,
+    GEOGLOWS_V3_RETURN_PERIODS_URL,
     NWM_RP_URL,
 )
 from nencarta.core.configs import NencartaConfig
+from nencarta.core.defaults import GEOGLOWS_V3_RETURN_PERIOD_VARIABLES
 from nencarta.core.enumerations import StreamflowSource
 from nencarta.core.vector import Vector
 from nencarta.exceptions import NoStreamsFoundException
@@ -102,8 +105,12 @@ def _open_flow_dataset(source: str, dim: str, id_field: str, storage_options_jso
     else:
         raise ValueError(f"Cannot read streamflow dataset {source}: expected a .csv, .parquet, .zarr or .nc file.")
 
-    if "river_id" not in ds.dims and id_field in ds.dims:
-        ds = ds.rename({id_field: "river_id"})
+    # GEOGLOWS V3's datasets are by riverId, and its return periods by recurrence_interval
+    for name in (id_field, "riverId"):
+        if "river_id" not in ds.dims and name in ds.dims:
+            ds = ds.rename({name: "river_id"})
+    if dim == "return_period" and dim not in ds.dims and "recurrence_interval" in ds.dims:
+        ds = ds.rename({"recurrence_interval": dim})
 
     for required in ("river_id", dim):
         if required not in ds.dims:
@@ -163,9 +170,13 @@ def _river_ids_in(ds: xr.Dataset, river_ids: np.ndarray, source: str, configs: N
 def _variables_with_dims(ds: xr.Dataset, dim: str) -> list[str]:
     return [name for name, var in ds.data_vars.items() if set(var.dims) == {"river_id", dim}]
 
-def _return_period_flows(rp_ds: xr.Dataset, river_ids: np.ndarray, source: str, configs: NencartaConfig) -> pd.DataFrame:
-    # By default, every variable of river and return period, e.g. GEOGLOWS' gumbel, gumbel_hourly and gumbel_daily
-    variables = configs.return_period_variables or _variables_with_dims(rp_ds, "return_period")
+def _return_period_flows(rp_ds: xr.Dataset, river_ids: np.ndarray, source: str, configs: NencartaConfig,
+                         default_variables: tuple[str, ...] | None = None) -> pd.DataFrame:
+    # By default, those of default_variables it has, or every variable of river and return period, e.g. GEOGLOWS V2's
+    # gumbel, gumbel_hourly and gumbel_daily
+    variables = configs.return_period_variables or \
+        [variable for variable in default_variables or () if variable in rp_ds.data_vars] or \
+        _variables_with_dims(rp_ds, "return_period")
     missing = [variable for variable in variables if variable not in rp_ds.data_vars]
     if not variables or missing:
         problem = f"has no variable {', '.join(map(repr, missing))}" if missing else "has no variables of river_id and return_period"
@@ -244,11 +255,17 @@ def _fdc_flows_from_daily(daily_ds: xr.Dataset, river_ids: np.ndarray) -> pd.Dat
 def _get_geoglows_rp(river_ids: np.ndarray, configs: NencartaConfig) -> pd.DataFrame:
     """
     The return period flows (rp<N>) and, with include_fdc, flow duration curve flows (p_exceed_<P>) of each river,
-    plus rp100_premium and p_exceed_0_premium: GEOGLOWS V2's, or return_period_file's and fdc_file's.
+    plus rp100_premium and p_exceed_0_premium: GEOGLOWS V3's or V2's, or return_period_file's and fdc_file's. Of
+    GEOGLOWS V3's return periods (its published ones, or a return_period_file that has them, like a copy),
+    GEOGLOWS_V3_RETURN_PERIOD_VARIABLES are read, unless return_period_variables says otherwise.
     """
-    fdc_source = (configs.fdc_file or GEOGLOWS_FDC_URL) if configs.include_fdc else None
-    return _return_period_and_fdc_flows(river_ids, configs, configs.return_period_file or GEOGLOWS_RETURN_PERIODS_URL,
-                                        fdc_source)
+    v3 = configs.streamflow_source == StreamflowSource.GEOGLOWS_V3
+    rp_url, fdc_url = ((GEOGLOWS_V3_RETURN_PERIODS_URL, GEOGLOWS_V3_FDC_URL) if v3 else
+                       (GEOGLOWS_RETURN_PERIODS_URL, GEOGLOWS_FDC_URL))
+    fdc_source = (configs.fdc_file or fdc_url) if configs.include_fdc else None
+    default_variables = GEOGLOWS_V3_RETURN_PERIOD_VARIABLES if v3 else None
+    return _return_period_and_fdc_flows(river_ids, configs, configs.return_period_file or rp_url, fdc_source,
+                                        default_variables)
 
 def _get_custom_rp(river_ids: np.ndarray, configs: NencartaConfig) -> pd.DataFrame:
     """As _get_geoglows_rp, from return_period_file and, with include_fdc, fdc_file only."""
@@ -256,10 +273,12 @@ def _get_custom_rp(river_ids: np.ndarray, configs: NencartaConfig) -> pd.DataFra
     return _return_period_and_fdc_flows(river_ids, configs, configs.return_period_file, fdc_source)
 
 def _return_period_and_fdc_flows(river_ids: np.ndarray, configs: NencartaConfig, rp_source: str,
-                                 fdc_source: str | None) -> pd.DataFrame:
+                                 fdc_source: str | None, default_variables: tuple[str, ...] | None = None
+                                 ) -> pd.DataFrame:
     """
-    The return period flows of rp_source and, if given, the flow duration curve flows of fdc_source, plus the
-    premium high flows. GEOGLOWS' own FDC falls back to its daily flows when it can't be read.
+    The return period flows of rp_source (of default_variables, unless return_period_variables is given) and, if
+    given, the flow duration curve flows of fdc_source, plus the premium high flows. GEOGLOWS V2's own FDC falls back
+    to its daily flows when it can't be read.
     """
     rp_ds = _open_flows(rp_source, "return_period", configs)
     river_ids = _river_ids_in(rp_ds, river_ids, rp_source, configs)
@@ -280,7 +299,7 @@ def _return_period_and_fdc_flows(river_ids: np.ndarray, configs: NencartaConfig,
             river_ids = _river_ids_in(daily_ds, river_ids, GEOGLOWS_DAILY_URL, configs)
             fdc_df = _fdc_flows_from_daily(daily_ds, river_ids)
 
-    rp_df = _return_period_flows(rp_ds, river_ids, rp_source, configs)
+    rp_df = _return_period_flows(rp_ds, river_ids, rp_source, configs, default_variables)
     final_df = pd.concat([fdc_df, rp_df], axis=1) if fdc_df is not None else rp_df.copy()
     final_df['COMID'] = final_df.index
 
@@ -388,7 +407,7 @@ def make_reanalysis_file(workspace: Workspace) -> Path:
         LOG.error("No stream segments remain after filtering; cannot generate base/max flow file.")
         raise NoStreamsFoundException("After applying stream filters, no stream segments remain. Please adjust your stream filters or check your input stream geometry.")
 
-    if configs.streamflow_source == StreamflowSource.GEOGLOWS_V2:
+    if configs.streamflow_source.is_geoglows():
         final_df = _get_geoglows_rp(river_ids, configs)
     elif configs.streamflow_source == StreamflowSource.CUSTOM:
         final_df = _get_custom_rp(river_ids, configs)

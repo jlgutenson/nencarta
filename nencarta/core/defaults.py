@@ -8,7 +8,12 @@ from dataclasses import dataclass
 
 from nencarta.core.enumerations import FloodMapMode, Mapper, StreamflowSource
 
+# The return periods GEOGLOWS V2 and NWM have flows for, and GEOGLOWS V3's (its published recurrence intervals)
 VALID_RETURN_PERIODS = (2, 5, 10, 25, 50, 100)
+GEOGLOWS_V3_RETURN_PERIODS = (1.5, 2, 5, 10, 25, 50, 100)
+# GEOGLOWS V3's return period flows: of its published distributions (gumbel, lognormal, logpearson3 and weibull, each
+# fit to the hourly and to the daily annual maxima), Gumbel's fit to the hourly maxima, as GEOGLOWS V2's were Gumbel's
+GEOGLOWS_V3_RETURN_PERIOD_VARIABLES = ("gumbel_hourly",)
 
 # The flow columns of the reanalysis file nencarta builds
 FLOW_FIELD_OPTIONS = (
@@ -148,11 +153,12 @@ CONFIG_SECTIONS = {
         "flowline": ConfigOption(None, "path", "Stream network file (shapefile, GeoPackage, GeoParquet, ...)."),
         "source_flowlines": ConfigOption([], "path_list", "Stream network files to take the domain's streams from. "
                                                           "Only those overlapping the DEM are read."),
-        "stream_id_field": ConfigOption(None, "text", "Stream attribute with each reach's ID. Default: LINKNO for "
-                                                      "GEOGLOWS, COMID for NWM; required for CUSTOM."),
+        "stream_id_field": ConfigOption(None, "text", "Stream attribute with each reach's ID. Default: riverId for "
+                                                      "GEOGLOWS V3, LINKNO for GEOGLOWS V2, COMID for NWM; required "
+                                                      "for CUSTOM."),
         "downstream_id_field": ConfigOption(None, "text", "Stream attribute with the ID of the reach downstream. "
-                                                          "Default: DSLINKNO for GEOGLOWS, TOCOMID for NWM; required "
-                                                          "for CUSTOM."),
+                                                          "Default: nextRiverId for GEOGLOWS V3, DSLINKNO for GEOGLOWS "
+                                                          "V2, TOCOMID for NWM; required for CUSTOM."),
         "StrmOrder_Field": ConfigOption(None, "text", "Stream attribute with each reach's stream order."),
         "StrmOrder_Lower": ConfigOption(None, "int", "Map only reaches of at least this stream order. Moved streams "
                                                      "are all burned and moved first, and the others dropped after."),
@@ -191,11 +197,13 @@ CONFIG_SECTIONS = {
                                                              "once the moved stream network is written."),
     },
     "Flows": {
-        "streamflow_source": ConfigOption(str(StreamflowSource.GEOGLOWS_V2), "text", "Where the flows come from: "
-                                                                                     "GEOGLOWS V2 (GEOGLOWS also "
-                                                                                     "means V2), an NWM forecast, or "
-                                                                                     "CUSTOM: only your files, with "
-                                                                                     "the ID fields given.",
+        "streamflow_source": ConfigOption(str(StreamflowSource.GEOGLOWS_V3), "text", "Where the flows come from: "
+                                                                                     "GEOGLOWS V3 (return periods "
+                                                                                     "only), GEOGLOWS V2 (GEOGLOWS "
+                                                                                     "also means V2), an NWM "
+                                                                                     "forecast, or CUSTOM: only your "
+                                                                                     "files, with the ID fields "
+                                                                                     "given.",
                                           tuple(str(source) for source in StreamflowSource)),
         "nwm_api_key": ConfigOption(None, "text", "NWM API key. Required for the NWM sources."),
         "floodmap_mode": ConfigOption(FloodMapMode.FORECAST.value, "text", "Which flows to map: a forecast, "
@@ -204,15 +212,17 @@ CONFIG_SECTIONS = {
         "user_flow_files": ConfigOption([], "path_list", "CSV flow files to map in user mode: reach ID in the first "
                                                          "column, flows (m3/s) in the others."),
         "return_periods": ConfigOption([], "float_list", "Return periods to map in return_period mode: any of 2, 5, "
-                                                         "10, 25, 50 and 100, or any of return_period_file's (e.g. "
-                                                         "1.5). GEOGLOWS or CUSTOM."),
+                                                         "10, 25, 50 and 100 (and 1.5 for GEOGLOWS V3), or any of "
+                                                         "return_period_file's. GEOGLOWS or CUSTOM."),
         "reanalysis_file": ConfigOption(None, "path", "Flow statistics file (a COMID column, then flow columns) to use "
                                                       "instead of building one."),
         "return_period_file": ConfigOption(None, "text", "Return period flows to use instead of GEOGLOWS' (a CUSTOM "
                                                          "source's, unless reanalysis_file is given): a local path or "
                                                          "URL to a CSV, Parquet, Zarr or NetCDF file."),
         "return_period_variables": ConfigOption(None, "str_list", "Variables of the return period dataset to read; "
-                                                                  "the highest is used. Default: all of them."),
+                                                                  "the highest is used. Default: gumbel_hourly for "
+                                                                  "GEOGLOWS V3 (if the dataset has it), otherwise all "
+                                                                  "of them."),
         "include_fdc": ConfigOption(True, "bool", "Add flow duration curve flows (p_exceed_*) to the flow statistics. "
                                                   "GEOGLOWS, or CUSTOM with fdc_file."),
         "fdc_file": ConfigOption(None, "text", "Flow duration curves to use instead of GEOGLOWS', read like "

@@ -9,6 +9,7 @@ from nencarta.core.defaults import (
     DEFAULT_CONFIG,
     DEFAULT_CURVE2FLOOD_ARGS,
     DEFAULT_FLDPLN_LIBRARY_ARGS,
+    GEOGLOWS_V3_RETURN_PERIODS,
     MOVED_KEYS,
     VALID_RETURN_PERIODS,
 )
@@ -23,7 +24,8 @@ from nencarta.core.model_args import (
 from nencarta.logger import LOG
 
 # The reach ID and downstream reach ID attributes of each source's stream networks; a custom network's must be given
-STREAM_ID_FIELDS = {"GEOGLOWS": ("LINKNO", "DSLINKNO"), "NWM": ("COMID", "TOCOMID"), "CUSTOM": (None, None)}
+STREAM_ID_FIELDS = {"GEOGLOWS_V3": ("riverId", "nextRiverId"), "GEOGLOWS": ("LINKNO", "DSLINKNO"),
+                    "NWM": ("COMID", "TOCOMID"), "CUSTOM": (None, None)}
 
 # The hours each NWM forecast is issued at
 NWM_FORECAST_HOURS = {
@@ -342,9 +344,9 @@ class NencartaConfig:
 
     def validate_return_periods(self):
         """
-        Return the return periods to map, whole ones as ints: GEOGLOWS' and NWM's (VALID_RETURN_PERIODS), or, from
-        your own return_period_file or reanalysis_file, any of theirs, such as 1.5 (rp1.5), which the file is checked
-        for when the flows to map are written.
+        Return the return periods to map, whole ones as ints: GEOGLOWS V2's and NWM's (VALID_RETURN_PERIODS), GEOGLOWS
+        V3's (GEOGLOWS_V3_RETURN_PERIODS, 1.5 among them: rp1.5), or, from your own return_period_file or
+        reanalysis_file, any of theirs, which the file is checked for when the flows to map are written.
         """
         return_periods = self.get("return_periods")
         if return_periods and self.floodmap_mode == FloodMapMode.RETURN_PERIOD:
@@ -355,9 +357,11 @@ class NencartaConfig:
                 invalid = [rp for rp in return_periods if not rp > 0]
                 must = "Return periods must be above 0"
             else:
-                invalid = [rp for rp in return_periods if rp not in VALID_RETURN_PERIODS]
-                must = (f"Must be a subset of {set(VALID_RETURN_PERIODS)}, unless your own 'return_period_file' has "
-                        f"others")
+                valid = GEOGLOWS_V3_RETURN_PERIODS if self.streamflow_source == StreamflowSource.GEOGLOWS_V3 \
+                    else VALID_RETURN_PERIODS
+                invalid = [rp for rp in return_periods if rp not in valid]
+                must = (f"{self.streamflow_source}'s are {', '.join(f'{rp:g}' for rp in valid)}, unless your own "
+                        f"'return_period_file' has others")
             if invalid:
                 raise ValueError(f"Invalid return periods {invalid}. {must}.")
 
@@ -440,7 +444,9 @@ class NencartaConfig:
 
         self.streamflow_source: StreamflowSource = StreamflowSource.from_string(self.get("streamflow_source"))
         source_id_fields = STREAM_ID_FIELDS["NWM" if self.streamflow_source.is_nwm() else
-                                            "CUSTOM" if self.streamflow_source == StreamflowSource.CUSTOM else "GEOGLOWS"]
+                                            "CUSTOM" if self.streamflow_source == StreamflowSource.CUSTOM else
+                                            "GEOGLOWS_V3" if self.streamflow_source == StreamflowSource.GEOGLOWS_V3 else
+                                            "GEOGLOWS"]
         self.stream_id_field: str = self.get("stream_id_field") or source_id_fields[0]
         self.downstream_id_field: str = self.get("downstream_id_field") or source_id_fields[1]
         self.forensic_forecast_date: str | None = self.validate_forecast_date()

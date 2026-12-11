@@ -6,6 +6,7 @@ import pandas as pd
 
 from nencarta import download_forecasts as ForecastFlows
 from nencarta.core.configs import NencartaConfig
+from nencarta.core.enumerations import StreamflowSource
 from nencarta.core.vector import Vector
 from nencarta.logger import LOG
 from nencarta.tasks.configs import FlowEvent, flood_map_paths, forecast_postfix
@@ -84,6 +85,10 @@ def make_flow_file_from_forecast(workspace: Workspace) -> list[Path]:
     of the last 12 days. Returns the forecast flow file.
     """
     configs = workspace.configs
+    if configs.streamflow_source == StreamflowSource.GEOGLOWS_V3:
+        raise ValueError("GEOGLOWS V3 publishes no forecasts yet: map its return periods (floodmap_mode "
+                         "'return_period'), or forecasts with 'streamflow_source' GEOGLOWS_V2 or NWM.")
+
     rivids = Vector(workspace.model_StrmShp, not workspace.configs.parallel).to_geopandas(columns=[configs.stream_id_field])[configs.stream_id_field].astype(int).tolist()
     
     forecastdate = configs.forensic_forecast_date
