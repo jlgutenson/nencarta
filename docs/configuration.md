@@ -244,9 +244,11 @@ or your own flows.
     mode: CSV files with the reach ID in the first column and flows (m³/s) in the
     others. Each gets its own flood maps.
 
-* <a id="json-return_periods"></a>`return_periods` (list of integers): Return periods to map in
-    `return_period` mode: any of 2, 5, 10, 25, 50 and 100. GEOGLOWS or
-    `CUSTOM` only.
+* <a id="json-return_periods"></a>`return_periods` (list of numbers): Return periods to map in
+    `return_period` mode: any of 2, 5, 10, 25, 50 and 100, or, with your own
+    `return_period_file` (or `reanalysis_file`), any of its return periods,
+    such as 1.5. Each is named `rp<N>`: `rp2`, `rp1.5`. GEOGLOWS or `CUSTOM`
+    only.
 
 * <a id="json-reanalysis_file"></a>`reanalysis_file` (path): A flow statistics file to use instead of building
     one: a CSV with a `COMID` column of reach IDs, the columns named by

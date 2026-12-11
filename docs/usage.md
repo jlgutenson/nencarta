@@ -161,7 +161,8 @@ without running them.
 * `forecast` (the default): the newest forecast, or the one issued on
     `forensic_forecast_date`. Each reach gets the median, minimum and maximum
     of its forecast peak flows.
-* `return_period`: the 2- to 100-year flows in `return_periods`.
+* `return_period`: the return period flows in `return_periods` (2 to 100
+    years, or any of your own `return_period_file`'s, such as 1.5).
     GEOGLOWS, or a `CUSTOM` source.
 * `user`: your flow files (`user_flow_files`).
 

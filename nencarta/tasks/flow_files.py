@@ -167,7 +167,8 @@ def remove_old_forecast_files(workspace: Workspace) -> None:
             LOG.info(f"Deleted the old forecast file {path}.")
 
 def make_return_period_flow_file(workspace: Workspace) -> list[Path]:
-    """Write a flow file for each of return_periods, from the rp<N> column of the flow statistics. GEOGLOWS only."""
+    """Write a flow file for each of return_periods, from the rp<N> column of the flow statistics (rp2, rp1.5). GEOGLOWS
+    or CUSTOM."""
     configs = workspace.configs
     if configs.streamflow_source.is_nwm():
         LOG.error("Return period flow file generation is not currently supported for NWM streamflow source.")
@@ -187,8 +188,13 @@ def make_return_period_flow_file(workspace: Workspace) -> list[Path]:
         if return_period_flow_file.exists() and not configs.overwrite:
             LOG.info(f"{return_period_flow_file} already exists and we aren't making it again...")
             continue
-        
-        LOG.info(f"Creating return period flow file for rp{rp} at {return_period_flow_file}...")
-        pd.read_csv(workspace.DEM_Reanalsyis_FlowFile)[['COMID', f"rp{rp}"]].to_csv(return_period_flow_file, index=False)
+
+        column = f"rp{rp:g}"
+        LOG.info(f"Creating return period flow file for {column} at {return_period_flow_file}...")
+        statistics = pd.read_csv(workspace.DEM_Reanalsyis_FlowFile)
+        if column not in statistics.columns:
+            raise ValueError(f"The flow statistics {workspace.DEM_Reanalsyis_FlowFile} have no {column} flows to map: "
+                             f"they have {[name for name in statistics.columns if name != 'COMID']}.")
+        statistics[['COMID', column]].to_csv(return_period_flow_file, index=False)
 
     return files

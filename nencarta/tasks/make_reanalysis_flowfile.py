@@ -192,12 +192,12 @@ def _return_period_flows(rp_ds: xr.Dataset, river_ids: np.ndarray, source: str, 
     # Pivot the table
     rp_df = rp_df.pivot_table(index='river_id', columns='return_period', values='return_period_flow', aggfunc='mean', observed=False)
 
-    # Rename columns to indicate return periods
-    rp_df = rp_df.rename(columns={col: f'rp{int(col)}' for col in rp_df.columns})
+    # Rename columns to indicate return periods: rp2, rp100, rp1.5
+    rp_df = rp_df.rename(columns={col: f'rp{float(col):g}' for col in rp_df.columns})
 
     if rp_df.empty:
         # Create a dataframe with 0s for all return periods if no data is available
-        rp_df = pd.DataFrame(0, index=river_ids, columns=[f'rp{int(col)}' for col in [2, 5, 10, 25, 50, 100]])
+        rp_df = pd.DataFrame(0, index=river_ids, columns=[f'rp{col}' for col in [2, 5, 10, 25, 50, 100]])
         rp_df.index.name = 'river_id'
     return rp_df
 

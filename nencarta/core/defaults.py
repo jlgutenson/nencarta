@@ -203,8 +203,9 @@ CONFIG_SECTIONS = {
                                       tuple(mode.value for mode in FloodMapMode)),
         "user_flow_files": ConfigOption([], "path_list", "CSV flow files to map in user mode: reach ID in the first "
                                                          "column, flows (m3/s) in the others."),
-        "return_periods": ConfigOption([], "int_list", "Return periods to map in return_period mode: any of 2, 5, 10, "
-                                                       "25, 50 and 100. GEOGLOWS or CUSTOM."),
+        "return_periods": ConfigOption([], "float_list", "Return periods to map in return_period mode: any of 2, 5, "
+                                                         "10, 25, 50 and 100, or any of return_period_file's (e.g. "
+                                                         "1.5). GEOGLOWS or CUSTOM."),
         "reanalysis_file": ConfigOption(None, "path", "Flow statistics file (a COMID column, then flow columns) to use "
                                                       "instead of building one."),
         "return_period_file": ConfigOption(None, "text", "Return period flows to use instead of GEOGLOWS' (a CUSTOM "
