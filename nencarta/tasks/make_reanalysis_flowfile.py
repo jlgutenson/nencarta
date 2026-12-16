@@ -186,6 +186,7 @@ def _return_period_flows(rp_ds: xr.Dataset, river_ids: np.ndarray, source: str, 
         )
     
     rp_df = _select_rivers(rp_ds[variables], river_ids).to_dataframe().reset_index()
+    periods = sorted(float(period) for period in rp_df['return_period'].unique())
 
     # Where there are several variables, use the highest flow
     rp_df['return_period_flow'] = rp_df[variables].max(axis=1).round(3)
@@ -200,15 +201,18 @@ def _return_period_flows(rp_ds: xr.Dataset, river_ids: np.ndarray, source: str, 
     # Convert 'return_period' to category dtype
     rp_df['return_period'] = rp_df['return_period'].astype('category')
     
-    # Pivot the table
+    # Pivot the table, with a column for each of the dataset's return periods, even one whose flows were all dropped
+    # (GEOGLOWS V3's 1.5-year flow is 0 all along a desert's washes): curve2flood maps its missing flows as no flow
     rp_df = rp_df.pivot_table(index='river_id', columns='return_period', values='return_period_flow', aggfunc='mean', observed=False)
+    rp_df.columns = rp_df.columns.astype(float)
+    rp_df = rp_df.reindex(columns=periods)
 
     # Rename columns to indicate return periods: rp2, rp100, rp1.5
-    rp_df = rp_df.rename(columns={col: f'rp{float(col):g}' for col in rp_df.columns})
+    rp_df = rp_df.rename(columns={col: f'rp{col:g}' for col in rp_df.columns})
 
     if rp_df.empty:
         # Create a dataframe with 0s for all return periods if no data is available
-        rp_df = pd.DataFrame(0, index=river_ids, columns=[f'rp{col}' for col in [2, 5, 10, 25, 50, 100]])
+        rp_df = pd.DataFrame(0, index=river_ids, columns=[f'rp{col:g}' for col in periods or [2, 5, 10, 25, 50, 100]])
         rp_df.index.name = 'river_id'
     return rp_df
 

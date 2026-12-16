@@ -84,6 +84,20 @@ def test_a_copy_of_its_return_periods_is_read_the_same_but_a_custom_source_takes
     np.testing.assert_allclose(custom["rp2"], RIVERS * 2.0 * 3.0)  # logpearson3_hourly's
 
 
+def test_a_return_period_of_no_flow_on_any_river_is_kept_to_map_as_none(workspace_tmp, published):
+    # Along a desert's dry washes the published 1.5-year flow is 0 on every river
+    ds = xr.open_dataset(workspace_tmp / "rp.nc").load()
+    ds["gumbel_hourly"].loc[{"recurrence_interval": 1.5}] = 0.0
+    ds.to_netcdf(workspace_tmp / "dry.nc")
+    configs = NencartaConfig(config(workspace_tmp, return_period_file=str(workspace_tmp / "dry.nc")))
+
+    flows = make_reanalysis_flowfile._get_geoglows_rp(RIVERS, configs)
+
+    assert list(flows.filter(regex=r"^rp[\d.]+$").columns) == [f"rp{period:g}" for period in PERIODS]
+    assert flows["rp1.5"].isna().all()
+    np.testing.assert_allclose(flows["rp2"], RIVERS * 2.0)
+
+
 def test_return_period_variables_choose_others(workspace_tmp, published):
     configs = NencartaConfig(config(workspace_tmp, return_period_variables=["weibull_daily", "gumbel_daily"]))
 

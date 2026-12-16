@@ -163,3 +163,12 @@ def test_cli_requires_a_name_and_an_output_folder(capsys):
         main.build_parser().parse_args(["cli", "--dem", "dem.tif"])
 
     assert "--name" in capsys.readouterr().err
+
+
+def test_process_watershed_returns_whether_every_dem_was_mapped(workspace_tmp):
+    # A DEM that isn't a raster fails, and the error is printed rather than raised
+    (workspace_tmp / "dems").mkdir()
+    (workspace_tmp / "dems" / "broken.tif").write_text("not a raster")
+
+    assert main.process_watershed(base_config(workspace_tmp)) is False
+    assert main.process_watershed(base_config(workspace_tmp, dem_dir=None, source_dems=[])) is True

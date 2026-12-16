@@ -50,7 +50,7 @@ def _setup_workspace(input_dict: dict) -> list[Workspace]:
     workspaces = [Workspace(configs, dem) for dem in dem_list]
     return workspaces
 
-def process_watershed(input_dict: dict):
+def process_watershed(input_dict: dict) -> bool:
     """
     Map one watershed: each of its DEMs, from the inputs to the flood maps.
 
@@ -69,14 +69,18 @@ def process_watershed(input_dict: dict):
         When ``name``, ``output_dir``, a DEM or the streams are missing.
     ValueError
         When a setting is invalid, or two settings conflict.
+
+    Returns
+    -------
+    bool
+        Whether every DEM was mapped without an error.
     """
     workspaces = _setup_workspace(input_dict)
     if not workspaces:
-        return
-    run_pipeline(workspaces)
-    return
+        return True
+    return run_pipeline(workspaces)
 
-def process_many_watersheds(input_dicts: list[dict]):
+def process_many_watersheds(input_dicts: list[dict]) -> bool:
     """
     Map several watersheds together, as `process_watershed` maps one.
 
@@ -93,14 +97,19 @@ def process_many_watersheds(input_dicts: list[dict]):
         When a watershed lacks ``name``, ``output_dir``, a DEM or the streams.
     ValueError
         When a setting is invalid, two settings conflict, or the watersheds' ``outlet_exchange`` differ.
+
+    Returns
+    -------
+    bool
+        Whether every DEM was mapped without an error.
     """
     workspaces = []
     for input_dict in input_dicts:
         workspaces.extend(_setup_workspace(input_dict))
 
     if not workspaces:
-        return
-    run_pipeline(workspaces)
+        return True
+    return run_pipeline(workspaces)
 
 def _print_unencodable(obj) -> None:
     """
@@ -136,10 +145,10 @@ def _make_console_lenient() -> None:
             pass
 
 
-def run_pipeline(workspaces: list[Workspace], executor=None):
+def run_pipeline(workspaces: list[Workspace], executor=None) -> bool:
     """
     Run workspaces through the pipeline (see pipeline.py), in parallel if the first one's config says so. A
-    failing workspace doesn't stop the others; the errors are printed at the end.
+    failing workspace doesn't stop the others; the errors are printed at the end. Returns whether none failed.
     """
     _make_console_lenient()
     check_workspaces_do_not_share_folders(workspaces)
@@ -186,6 +195,7 @@ def run_pipeline(workspaces: list[Workspace], executor=None):
             _print_unencodable(pipeline.error_snapshot)
 
     LOG.info("Finished processing")
+    return not pipeline.error_snapshot
 
 
 def _apply_run_overrides(watersheds, parallel=None, num_workers=None):
