@@ -171,7 +171,7 @@ def test_nwm_with_local_flow_statistics_needs_no_key_in_the_gui(window, workspac
     set_combo(window, "streamflow_source", "NWM Medium Range")
     window.input_fields["nwm_api_key"].setText("")
 
-    with pytest.raises(ValueError, match="nwm_api_key"):
+    with pytest.raises(ValueError, match="NWM API key"):
         window._validate_params(window._get_params())
 
     flows = workspace_tmp / "statistics.csv"
