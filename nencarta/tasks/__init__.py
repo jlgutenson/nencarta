@@ -10,6 +10,7 @@ from .configs import (
 from .consequences import run_consequences
 from .create_mannings_n import Create_BaseLine_Manning_n_File_ESA
 from .fist import get_fist_inputs, run_fist
+from .filter_streams_without_reanalysis import filter_streams_without_reanalysis
 from .flow_files import (
     assign_user_flow_files,
     make_flow_file_from_forecast,
@@ -44,6 +45,7 @@ __all__ = [
     "define_configs_for_dem_cleaning",
     "define_mapper_bathymetry_config",
     "define_mapper_configs",
+    "filter_streams_without_reanalysis",
     "get_fist_inputs",
     "make_clean_dem",
     "make_depth_mask",

@@ -165,6 +165,24 @@ def test_a_custom_source_is_sent_with_its_files(window, workspace_tmp):
     window._validate_params(params)
 
 
+def test_nwm_with_local_flow_statistics_needs_no_key_in_the_gui(window, workspace_tmp, monkeypatch):
+    monkeypatch.delenv("NWM_API_KEY", raising=False)
+    fill_required(window, workspace_tmp)
+    set_combo(window, "streamflow_source", "NWM Medium Range")
+    window.input_fields["nwm_api_key"].setText("")
+
+    with pytest.raises(ValueError, match="nwm_api_key"):
+        window._validate_params(window._get_params())
+
+    flows = workspace_tmp / "statistics.csv"
+    flows.write_text("COMID,rp2,rp100_premium\n455932,25,350\n")
+    window.input_fields["reanalysis_file"].line_edit.setText(str(flows))
+    params = window._get_params()
+
+    assert not params.get("nwm_api_key")
+    window._validate_params(params)
+
+
 def test_quotes_around_pasted_paths_are_dropped(window, workspace_tmp):
     fill_required(window, workspace_tmp)
     window.input_fields["dem"].line_edit.setText(f'"{workspace_tmp / "dem.tif"}"')

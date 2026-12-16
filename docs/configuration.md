@@ -237,8 +237,11 @@ or your own flows.
     (with `fdc_file` for `p_exceed` flows). Its flood maps are made from
     `user_flow_files` or `return_periods`; there are no forecasts.
 
-* <a id="json-nwm_api_key"></a>`nwm_api_key` (text): Key for the NWM API, required for the NWM sources. It
-    can also be set in the `NWM_API_KEY` environment variable. To get one, see
+* <a id="json-nwm_api_key"></a>`nwm_api_key` (text): Key for the NWM API, required for NWM sources unless
+    `reanalysis_file` is supplied. With a supplied flow statistics file, the key may be omitted;
+    forecasts then use the public NWM Google Storage archive. If the forecast is unavailable,
+    NenCarta attempts its retrospective fallback. The key can also be set in the
+    `NWM_API_KEY` environment variable. To get one, see
     [these instructions](https://docs.ciroh.org/docuhub-staging/docs/products/data-management/bigquery-api/).
 
 * <a id="json-floodmap_mode"></a>`floodmap_mode` (text, default `forecast`): Which flows to map:
@@ -259,6 +262,11 @@ or your own flows.
     one: a CSV with a `COMID` column of reach IDs, the columns named by
     `specified_bathyflow_field` and `specified_highflow_field`, and, for
     `return_period` mode, `rp<N>` columns.
+    Before rasterizing or moving streams, NenCarta removes domain reaches absent from the statistics or lacking
+    usable required flows. Rating curves require a finite, positive maximum flow; bathymetry also requires a
+    finite, nonnegative baseflow. Zero baseflow is allowed. The original network and statistics file are unchanged;
+    filtering applies to the workspace network and downstream references to removed reaches become `-1`.
+    If affected stream/model products are cached, rebuild them with `overwrite: true` or use a new output directory.
 
 * <a id="json-return_period_file"></a>`return_period_file` (text): Return period flows to use instead of
     GEOGLOWS': a local path or URL (`s3://`, `https://`) to a CSV, Parquet,

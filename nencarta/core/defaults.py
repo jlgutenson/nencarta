@@ -205,7 +205,8 @@ CONFIG_SECTIONS = {
                                                                                      "files, with the ID fields "
                                                                                      "given.",
                                           tuple(str(source) for source in StreamflowSource)),
-        "nwm_api_key": ConfigOption(None, "text", "NWM API key. Required for the NWM sources."),
+        "nwm_api_key": ConfigOption(None, "text", "NWM API key. Required for NWM sources unless reanalysis_file is "
+                                                  "supplied. Without a key, forecasts use the public NWM archive."),
         "floodmap_mode": ConfigOption(FloodMapMode.FORECAST.value, "text", "Which flows to map: a forecast, "
                                                                            "user_flow_files, or return_periods.",
                                       tuple(mode.value for mode in FloodMapMode)),

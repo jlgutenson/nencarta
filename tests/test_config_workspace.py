@@ -48,6 +48,40 @@ def test_config_accepts_overwrite_option(workspace_tmp):
     assert config.overwrite is True
 
 
+@pytest.mark.parametrize("source", ["NWM_short_range", "NWM_medium_range", "NWM_long_range"])
+def test_nwm_accepts_local_flow_statistics_without_an_api_key(workspace_tmp, monkeypatch, source):
+    monkeypatch.delenv("NWM_API_KEY", raising=False)
+    flows = workspace_tmp / "statistics.csv"
+    flows.write_text("COMID,rp2,rp100_premium\n455932,25,350\n")
+
+    config = NencartaConfig(base_config(workspace_tmp, streamflow_source=source,
+                                       reanalysis_file=f'"{flows}"'))
+
+    assert config.nwm_api_key is None
+    assert config.reanalysis_file == str(flows)
+
+
+@pytest.mark.parametrize("reanalysis_file", [None, "", "   ", '""'])
+def test_nwm_still_requires_a_key_without_flow_statistics(workspace_tmp, monkeypatch, reanalysis_file):
+    monkeypatch.delenv("NWM_API_KEY", raising=False)
+    with pytest.raises(ValueError, match="nwm_api_key"):
+        NencartaConfig(base_config(workspace_tmp, streamflow_source="NWM_medium_range",
+                                  reanalysis_file=reanalysis_file))
+
+
+@pytest.mark.parametrize("from_environment", [False, True])
+def test_nwm_accepts_a_key_without_local_statistics(workspace_tmp, monkeypatch, from_environment):
+    monkeypatch.delenv("NWM_API_KEY", raising=False)
+    overrides = {}
+    if from_environment:
+        monkeypatch.setenv("NWM_API_KEY", "test-key")
+    else:
+        overrides["nwm_api_key"] = "test-key"
+
+    config = NencartaConfig(base_config(workspace_tmp, streamflow_source="NWM_medium_range", **overrides))
+    assert config.nwm_api_key == "test-key"
+
+
 @pytest.mark.parametrize("lower, upper", [(1, None), (None, 4), (1, 4), (0, None), (None, 0)])
 def test_moving_streams_accepts_and_preserves_stream_order_limits(workspace_tmp, lower, upper):
     config = NencartaConfig(base_config(workspace_tmp, move_stream_network_to_thalweg=True,

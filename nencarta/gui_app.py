@@ -1844,8 +1844,8 @@ class FloodSimulationGUI(QMainWindow):
         if not any(params.get(key) for key in ("flowline", "source_flowlines")):
             raise ValueError("Choose the stream network file(s).")
         representative_only = params.get("representative_cross_section_creation", False)
-        if not representative_only and self._is_nwm() and not (params.get("nwm_api_key") or os.getenv("NWM_API_KEY")):
-            raise ValueError("NWM streamflow sources need an NWM API key.")
+        if not representative_only and self._is_nwm() and not (params.get("nwm_api_key") or os.getenv("NWM_API_KEY") or params.get("reanalysis_file")):
+            raise ValueError("NWM streamflow sources need an NWM API key or a reanalysis file with return period streamflows.")
         if not representative_only and params.get("floodmap_mode") == FloodMapMode.USER.value and not params.get("user_flow_files"):
             raise ValueError("Add the user flow files to map.")
         if not representative_only and params.get("floodmap_mode") == FloodMapMode.RETURN_PERIOD.value and not params.get("return_periods"):

@@ -21,8 +21,10 @@ are written; the flood mapper uses the VDT database when both are supplied.
     three scenarios summarize the forecast ensemble; their flood-map
     agreement percentages are not calibrated flood probabilities.
 
-    NenCarta first tries the NWM forecast API, then the public Google Storage
-    forecast archive. If neither supplies the forecast, it attempts to use
+    With an NWM API key, NenCarta first tries the NWM forecast API, then the
+    public Google Storage forecast archive. Without a key, it starts with
+    the public archive; supply the flow-statistics CSV described below to
+    use this option. If no forecast is available, it attempts to use
     the retrospective streamflow at the requested date and hour. Check the
     run log: a retrospective fallback represents that time's flow, rather
     than a forecast peak. The output filename alone does not distinguish
@@ -46,16 +48,19 @@ docker info
 ```
 
 Keep Docker Desktop running when you run the test case. NenCarta needs
-internet access to retrieve land cover, NWM flow statistics and forecast
-data, and NSI structures for the impact calculation.
+internet access to retrieve land cover, forecast data, and NSI structures
+for the impact calculation. NWM flow statistics are also downloaded unless
+you supply the CSV described below.
 
 ## 2. Download and arrange the inputs
 
 Download the data from the
 [Kentucky test dataset on HydroShare](https://www.hydroshare.org/resource/ed41fdba26604fb895a448a0b8d373b6/).
 Its file listing contains `DEM.tif`, `DEM.vrt`,
-`StreamShapefile_NHDPlusv21.gpkg`, and
-`Rickys_FLDPLN_AR_Manning_n_MED.txt`. This configuration uses `DEM.tif`
+`StreamShapefile_NHDPlusv21.gpkg`,
+`Rickys_FLDPLN_AR_Manning_n_MED.txt`, and `NWM_return_period_data.csv`.
+The CSV provides flow statistics for users without an NWM API key.
+This configuration uses `DEM.tif`
 directly; the VRT is not needed. If you download the complete resource,
 extract it and locate those files before arranging them as follows:
 
@@ -66,6 +71,7 @@ Test_Cases/KY_Devcon/
     StrmShp/
         StreamShapefile_NHDPlusv21.gpkg
     Rickys_FLDPLN_AR_Manning_n_MED.txt
+    NWM_return_period_data.csv             # Use if you have no NWM API key
     Results/                              # NenCarta writes here
 ```
 
@@ -76,8 +82,8 @@ C:/Users/jlgut/OneDrive/Desktop/nencarta_libraries/Test_Cases/KY_Devcon
 ```
 
 If your data is elsewhere, select your local files and output folder in
-the GUI. The four paths you will enter are the DEM, stream network,
-Manning's n table, and output folder.
+the GUI. Enter paths for the DEM, stream network, Manning's n table, and
+output folder. Without an NWM API key, also select the flow-statistics CSV.
 
 The stream network must retain `COMID` and `TOCOMID`, the default reach
 and downstream reach IDs for NWM. This example also uses `StreamOrde` for
@@ -136,13 +142,34 @@ To use the default a priori table in a separate comparison run, select
 **NenCarta's table, for ESA WorldCover** instead. Keep **My own table**
 selected to reproduce this walkthrough.
 
-### Have your NWM API key ready
+### Choose an NWM API key or the supplied flow-statistics file
 
-Enter your own key in **NWM API key** on the GUI's **Inputs** tab. If you
+**If you have an NWM API key, please provide it** in **NWM API key** on
+the GUI's **Inputs** tab. Leave **Flow statistics file** on
+**Preprocessing** empty so NenCarta retrieves the NWM statistics. If you
 already supply the key through the `NWM_API_KEY` environment variable,
-launch the GUI from that terminal and leave the field blank. See the
+launch the GUI from that terminal and leave the key field blank. See the
 [NWM API key setting](configuration.md#json-nwm_api_key) for the key-request
 link.
+
+**If you do not have a key**, download
+[`NWM_return_period_data.csv`](https://www.hydroshare.org/resource/ed41fdba26604fb895a448a0b8d373b6/data/contents/NWM_return_period_data.csv)
+from the HydroShare resource and place it directly in `KY_Devcon`. Leave
+**NWM API key** blank. On **Preprocessing**, use **Browse...** beside
+**Flow statistics file** (`reanalysis_file`) to select:
+
+```text
+C:/Users/jlgut/OneDrive/Desktop/nencarta_libraries/Test_Cases/KY_Devcon/NWM_return_period_data.csv
+```
+
+This CSV includes `COMID`, `rp2`, and `rp100_premium`, along with the other
+return-period flows. NenCarta uses it directly for bathymetry and
+hydraulic-library flow statistics, bypassing their download and allowing
+you to omit the API key. Keep **Streamflow source** set to **NWM Medium
+Range** and **Flood maps of** set to **Forecast**. The CSV does not contain
+the requested forecast; without a key, NenCarta retrieves forecast flows
+from the public NWM archive and uses the retrospective fallback described
+above if no forecast is available.
 
 ## 3. Open the NenCarta GUI
 
@@ -179,7 +206,7 @@ Names in parentheses identify the setting behind the GUI control.
 | Stream network | **One stream network file** |
 | Stream network file (`flowline`) | `C:/Users/jlgut/OneDrive/Desktop/nencarta_libraries/Test_Cases/KY_Devcon/StrmShp/StreamShapefile_NHDPlusv21.gpkg` |
 | Streamflow source | **NWM Medium Range** |
-| NWM API key | Enter your own NWM API key |
+| NWM API key | If you have a key, enter it here (or supply `NWM_API_KEY` through the environment). Otherwise leave blank and select the supplied flow-statistics CSV on **Preprocessing**. |
 | Reach ID field / Downstream reach ID field | Leave blank to use NWM's `COMID` / `TOCOMID` defaults |
 | Write the stream networks as GeoParquet (`streams_as_parquet`) | **On** |
 | Leave out reaches (`exclude`) | Leave empty |
@@ -192,7 +219,7 @@ In **Flows**, enter:
 | --- | --- |
 | Flow for the bathymetry (`specified_bathyflow_field`) | `rp2` |
 | Highest flow for the rating curves (`specified_highflow_field`) | `rp100_premium` |
-| Flow statistics file | Leave empty to retrieve the NWM statistics |
+| Flow statistics file (`reanalysis_file`) | With an API key, leave empty to retrieve NWM statistics. Without a key, browse to `C:/Users/jlgut/OneDrive/Desktop/nencarta_libraries/Test_Cases/KY_Devcon/NWM_return_period_data.csv`. |
 | Flood maps of (`floodmap_mode`) | **Forecast** |
 | Forecast date (`forensic_forecast_date`) | `20250214` |
 | Forecast hour (UTC) (`forensic_forecast_hour`) | `00` |
@@ -358,7 +385,9 @@ settings and [GUI usage](usage.md#gui) for general interface behaviour.
 1. Select **Validate** and resolve any reported configuration errors.
 2. Select **Preview JSON** to review the settings generated by the form.
    Confirm the watershed name, input paths, `NWM_medium_range`, forecast
-   date `20250214`, and hour `00`. Check that the depth power-law coefficients
+   date `20250214`, and hour `00`. If no API key is supplied, confirm
+   `reanalysis_file` points to the downloaded `NWM_return_period_data.csv`.
+   Check that the depth power-law coefficients
    are absent, `Bathy_Use_Banks` and `Standard_Step` are true, and depth and
    WSE maps are enabled. The preview is a review of the GUI entries; parameter
    entry and execution stay in the GUI.
@@ -372,8 +401,17 @@ settings and [GUI usage](usage.md#gui) for general interface behaviour.
 
 NenCarta processes this single DEM without a buffer. It relocates and
 moves the streams onto DEM flow paths, prepares the stream raster and
-land cover, and obtains the flow statistics. Stream burning remains
+land cover, and either downloads flow statistics using the API key or
+reads the supplied `reanalysis_file`. Stream burning remains
 enabled even though the separate DEM-cleaning step is off.
+
+Before rasterization, burning, or stream movement, NenCarta checks that each
+domain reach has usable flow statistics. Reaches missing from the table or
+with invalid `rp2` or `rp100_premium` values are removed from the workspace
+network and reported in the log. Zero `rp2` is allowed; `rp100_premium` must
+be positive. The original input files are unchanged. Rebuild cached inputs
+with **Remake everything that already exists** on if this filter removes
+reaches from a previously processed domain.
 
 ARC estimates channel bathymetry and hydraulic tables using the supplied
 roughness, depth-varying n, standard-step, valley-section, and subcell
@@ -407,7 +445,7 @@ C:/Users/jlgut/OneDrive/Desktop/nencarta_libraries/Test_Cases/KY_Devcon/Results/
 | `STRM` | Stream rasters and the moved network, `DEM_matched.parquet`. The clipped source and relocated networks are deleted after moving because `minimize_output_files` is true. |
 | `FlowDirection` | `DEM_flowdir.tif`, used by the FLDPLN workflow. |
 | `LAND` | The processed land-cover raster. The custom Manning's n table remains at its configured input path. |
-| `FLOW` | Flow statistics and the selected forecast's flow CSV. Inspect its `rivid`, `min`, `median`, and `max` fields alongside the log to understand the mapped flows. |
+| `FLOW` | Downloaded flow statistics and the selected forecast's flow CSV. If `reanalysis_file` is supplied, the statistics remain at the configured input path. Inspect the forecast CSV's `rivid`, `min`, `median`, and `max` fields alongside the log to understand the mapped flows. |
 | `VDT` | `NWM_DEM_VDT_Database_Bathy.txt` and `NWM_DEM_CurveFile_Bathy.csv`. |
 | `Bathymetry` | The water mask, `NWM_DEM_ARC_Bathy.tif`, and the combined terrain and bathymetry surface, `NWM_DEM_FS_Bathy.tif`. |
 | `FLDPLN` | `DEM_stream_info.csv` and the FLDPLN library. `use_parquet: false` controls the stream-info table, independently of GeoParquet stream-network output. |
@@ -485,8 +523,8 @@ your forecasted flood map compare to what you see in these videos?
 
 | Symptom | Check |
 | --- | --- |
-| Input file not found | Download the DEM, stream network, and `Rickys_FLDPLN_AR_Manning_n_MED.txt` from HydroShare, then use the GUI's **Browse...** buttons to select those local files and the output folder. For roughness, select **My own table** on the **ARC** tab. |
-| Missing NWM API key | Enter your key on the **Inputs** tab, or set `NWM_API_KEY` in the terminal before starting the GUI and leave the field blank. |
+| Input file not found | Download the DEM, stream network, and `Rickys_FLDPLN_AR_Manning_n_MED.txt` from HydroShare, plus `NWM_return_period_data.csv` if you have no API key. Use the GUI's **Browse...** buttons to select the local files and output folder. For roughness, select **My own table** on the **ARC** tab. |
+| Missing NWM API key | If you have a key, enter it on **Inputs** or set `NWM_API_KEY` before starting the GUI. Otherwise, download `NWM_return_period_data.csv` from HydroShare and select it under **Preprocessing → Flow statistics file** (`reanalysis_file`). Use a current NenCarta version with the key bypass. |
 | Unknown ARC or FLDPLN argument | Confirm the active environment has current ARC and Curve2Flood installations. Check argument names in the **More ARC settings** and **More FLDPLN library arguments** tables against [Configuration](configuration.md). |
 | Forecast download fails or falls back | Inspect the API/archive error and the flow-source messages. The requested historic forecast may be unavailable. A successful retrospective fallback changes the interpretation of the mapped flows. |
 | No streams or flow data in the domain | Check the DEM footprint and projection, network overlap, and the `COMID`, `TOCOMID`, and `TotDASqKM` fields. This configuration stops on an empty domain. |

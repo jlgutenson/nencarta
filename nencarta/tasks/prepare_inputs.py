@@ -10,6 +10,7 @@ from nencarta.tasks import (
     define_configs_for_dem_cleaning,
     define_mapper_bathymetry_config,
     define_mapper_configs,
+    filter_streams_without_reanalysis,
     get_fist_inputs,
     make_clean_dem,
     make_depth_mask,
@@ -30,8 +31,9 @@ from nencarta.workspace import Workspace
 
 def prepare_inputs_for_dem(workspace: Workspace) -> ModelConfig:
     """
-    Make every input one DEM needs, in order: the DEM, Manning's n, land cover, streams, flow statistics, stream
-    raster, water mask, burned and moved streams, cleaned DEM, flow files, and the ARC and flood mapper configs
+    Make every input one DEM needs, in order: the DEM, Manning's n, land cover, streams, flow statistics, streams
+    with usable flow statistics, stream raster, water mask, burned and moved streams, cleaned DEM, flow files,
+    and the ARC and flood mapper configs
     (with use_specified_depth_for_bathy_mask, first ARC's water mask, the streams flooded to a set depth; with
     outlet_exchange pass2, the outlets' water from the neighbouring DEMs). Files that exist are reused unless
     overwrite. Representative-only mode skips mapper-dependent cleaning/masks
@@ -51,6 +53,8 @@ def prepare_inputs_for_dem(workspace: Workspace) -> ModelConfig:
     needs_baseflow = not configs.disable_bathymetry and (bool(configs.reanalysis_file) or not configs.uses_depth_power_law)
     if not configs.representative_cross_section_creation or needs_baseflow:
         make_reanalysis_file(workspace)
+        if filter_streams_without_reanalysis(workspace) is None:
+            return ModelConfig(None, [], [], configs.mapper, configs.quiet)
         make_flood_flow_file_from_base_max_file(workspace)
 
     if configs.representative_cross_section_creation or not configs.move_stream_network_to_thalweg or not configs.disable_bathymetry:

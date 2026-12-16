@@ -255,8 +255,8 @@ def Process_and_Write_Forecast_Data(forecastdate, forecasthour, rivids, CSV_File
     """
     Write each river's forecast peak flow to ``CSV_File_Name`` and return it: the median, minimum and maximum,
     across the ensemble members, of each member's highest flow. NWM forecasts come from the NWM API, or NOAA's
-    public Google Storage bucket if that fails. If no forecast can be read, the retrospective flow on that date is
-    used instead.
+    public Google Storage bucket if no API key is supplied or the API request fails. If no forecast can be read,
+    the retrospective flow on that date is used instead.
     """
     try:
         if streamflow_source == StreamflowSource.GEOGLOWS_V2:
@@ -295,61 +295,63 @@ def Process_and_Write_Forecast_Data(forecastdate, forecasthour, rivids, CSV_File
             forecastdate_formatted = f"{forecastdate[:4]}-{forecastdate[4:6]}-{forecastdate[6:]} {forecasthour}:00:00 UTC"
             LOG.info(f"Requesting NWM forecast data for {forecastdate_formatted} for {len(rivids)} rivids")
 
-            # loop through the ensemble members
-            nwm_ensemble_df_list = []
             if not nwm_api_key:
-                raise ValueError("nwm_api_key is required for NWM forecast requests.")
-
-            try:
-                for i in range(number_of_ensembles + 1):
-
-                    header = {'x-api-key': nwm_api_key}
-                    params = {'forecast_type': forecast_type,
-                            'reference_time': forecastdate_formatted,
-                            'comids': ','.join(map(str, rivids)),
-                            'output_format': 'csv',
-                            'ensemble': i  # ensemble member
-                            }
-
-                    response = requests.get(rp_url, params=params, headers=header, timeout=60)
-
-
-
-
-
-
-
-                    if response.status_code != 200:
-                        raise requests.exceptions.HTTPError(response.text)
-
-
-                    forecast_df = pd.read_csv(io.StringIO(response.text))
-                    forecast_df = forecast_df.set_index("feature_id")
-                    forecast_df.index.name = "rivid"
-                    # group by rivid and find the max value for each rivid
-                    forecast_df = forecast_df.groupby("rivid").max()
-                    # append to the ensemble list
-                    nwm_ensemble_df_list.append(forecast_df)
-                
-                # Concatenate all dataframes in the list
-                combined_df = pd.concat(nwm_ensemble_df_list)
-
-                df_max = combined_df.groupby("rivid").agg(
-                    min=("streamflow", "min"),
-                    max=("streamflow", "max"),
-                    median=("streamflow", "median")
-                ).reset_index()
-            except requests.exceptions.HTTPError as nwm_api_exc:
-                LOG.warning(
-                    "NWM API forecast request failed; attempting public Google Storage fallback. Error: %s",
-                    nwm_api_exc,
-                )
+                LOG.info("No NWM API key supplied; reading forecasts from public Google Storage.")
                 df_max = _read_nwm_google_storage_forecast(
-                    forecastdate,
-                    forecasthour,
-                    rivids,
-                    streamflow_source,
+                    forecastdate, forecasthour, rivids, streamflow_source,
                 )
+            else:
+                nwm_ensemble_df_list = []
+                try:
+                    for i in range(number_of_ensembles + 1):
+
+                        header = {'x-api-key': nwm_api_key}
+                        params = {'forecast_type': forecast_type,
+                                'reference_time': forecastdate_formatted,
+                                'comids': ','.join(map(str, rivids)),
+                                'output_format': 'csv',
+                                'ensemble': i  # ensemble member
+                                }
+
+                        response = requests.get(rp_url, params=params, headers=header, timeout=60)
+
+
+
+
+
+
+
+                        if response.status_code != 200:
+                            raise requests.exceptions.HTTPError(response.text)
+
+
+                        forecast_df = pd.read_csv(io.StringIO(response.text))
+                        forecast_df = forecast_df.set_index("feature_id")
+                        forecast_df.index.name = "rivid"
+                        # group by rivid and find the max value for each rivid
+                        forecast_df = forecast_df.groupby("rivid").max()
+                        # append to the ensemble list
+                        nwm_ensemble_df_list.append(forecast_df)
+                
+                    # Concatenate all dataframes in the list
+                    combined_df = pd.concat(nwm_ensemble_df_list)
+
+                    df_max = combined_df.groupby("rivid").agg(
+                        min=("streamflow", "min"),
+                        max=("streamflow", "max"),
+                        median=("streamflow", "median")
+                    ).reset_index()
+                except requests.exceptions.HTTPError as nwm_api_exc:
+                    LOG.warning(
+                        "NWM API forecast request failed; attempting public Google Storage fallback. Error: %s",
+                        nwm_api_exc,
+                    )
+                    df_max = _read_nwm_google_storage_forecast(
+                        forecastdate,
+                        forecasthour,
+                        rivids,
+                        streamflow_source,
+                    )
         else:
             raise ValueError(f"streamflow_source {streamflow_source} not recognized.")
 

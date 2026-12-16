@@ -111,10 +111,11 @@ class NencartaConfig:
             )
 
     def validate_nwm_api_key(self):
-        """Require an API key for NWM sources."""
-        if not self.representative_cross_section_creation and self.streamflow_source.is_nwm() and not self.nwm_api_key:
+        """Require an NWM API key unless flow statistics are supplied locally."""
+        if (not self.representative_cross_section_creation and self.streamflow_source.is_nwm()
+                and not self.reanalysis_file and not self.nwm_api_key):
             raise ValueError(f"Watershed '{self.watershed_name}' requires 'nwm_api_key' (or the NWM_API_KEY "
-                             "environment variable) when 'streamflow_source' is NWM.")
+                             "environment variable) when 'streamflow_source' is NWM and no 'reanalysis_file' is supplied.")
 
     def validate_custom_source(self):
         """
@@ -453,6 +454,7 @@ class NencartaConfig:
         self.forensic_forecast_hour: str | None = self.validate_forecast_hour()
         self.validate_forecast_hours()
 
+        self.reanalysis_file: str = self.get_path("reanalysis_file")
         self.nwm_api_key: str = self.get("nwm_api_key") or os.getenv("NWM_API_KEY")
         self.validate_nwm_api_key()
 
@@ -554,7 +556,6 @@ class NencartaConfig:
         self.parallel: bool = self.get("parallel")
         self.compression: str = self.get("compression")
         self.exclude: list[int] = self.get("exclude")
-        self.reanalysis_file: str = self.get_path("reanalysis_file")
         self.return_period_file: str | None = strip_quotes(self.get("return_period_file"))
         self.return_period_variables: list[str] | None = self.get("return_period_variables")
         if isinstance(self.return_period_variables, str):
