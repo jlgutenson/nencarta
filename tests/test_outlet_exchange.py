@@ -65,7 +65,7 @@ def make_workspace(root: Path, name: str, bounds: tuple, **overrides) -> Workspa
     config = {"name": name, "dem": str(dem), "source_dems": [str(dem)], "flowline": str(root / "streams.parquet"),
               "output_dir": str(root / "out"), "floodmap_mode": "return_period", "return_periods": [2],
               "buffer": True, "buffer_distance": BUFFER, "arc_args": {"Standard_Step": True}, "outlet_exchange": "pass1",
-              "use_yaml": True, "quiet": True}
+              "use_yaml": True, "quiet": True, "streamflow_source": "GEOGLOWS_V2"}  # streams with LINKNO, DSLINKNO
     config.update(overrides)
     workspace = Workspace(NencartaConfig(config), dem)
     write_raster(workspace.assigned_dem, buffered(bounds))

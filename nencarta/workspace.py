@@ -290,9 +290,9 @@ class Workspace:
             name = {'source': f"{self.strm_source}_{self.FileName}_", 'dem': f"{self.FileName}_", None: ''}[prefix] + name
         return folder / f"{name}.{ext}"
 
-    def return_period_flow_file(self, return_period: int) -> Path:
-        """The flow file for one return period."""
-        return self.file_path(self.FLOW_Folder, 'rp', 'csv', suffix=str(return_period))
+    def return_period_flow_file(self, return_period: float) -> Path:
+        """The flow file for one return period: rp2.csv, rp1.5.csv."""
+        return self.file_path(self.FLOW_Folder, 'rp', 'csv', suffix=f"{return_period:g}")
 
     def setup_dem(self, dem: Path | None):
         """Set the DEM nencarta works on: the input DEM, or one cut from source DEMs with bbox or buffer."""

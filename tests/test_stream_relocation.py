@@ -3,9 +3,13 @@ Moving source reaches that the DEM shows are off their river onto it (nencarta.t
 
 Every test builds a straight valley whose river flows east along row 50, with steepest-descent D8 directions, and
 draws some of the source network on or beside the channels. Its heights are kept off whole multiples of 0.5 m, which
-the relocation takes for water the DEM levels.
+the relocation takes for water the DEM levels. Its cells are 30 m, a coarse DEM's (see
+RelocationSettings.coarse_cell_m), but the rules for a coarse DEM are left out unless a test asks for them, so the
+rest hold on any DEM.
 """
+import dataclasses
 import heapq
+import math
 
 import geopandas as gpd
 import numpy as np
@@ -105,11 +109,18 @@ def network(rows):
                             geometry=list(geoms), crs="EPSG:32615")
 
 
-def relocate(src, dem, filled=None, settings=None, gt=GT, valid=None):
-    """Relocate ``src`` on ``dem``, filled as ``filled`` (default: as it is), with its steepest-descent D8."""
+def fine(settings=None):
+    """``settings`` (default: the defaults) without the rules for a coarse DEM."""
+    return dataclasses.replace(settings or RelocationSettings(), coarse_cell_m=None)
+
+
+def relocate(src, dem, filled=None, settings=None, gt=GT, valid=None, coarse=False, land=None):
+    """Relocate ``src`` on ``dem``, filled as ``filled`` (default: as it is), with its steepest-descent D8; with the
+    rules for a coarse DEM only if ``coarse``."""
     filled = dem if filled is None else filled
+    settings = (settings or RelocationSettings()) if coarse else fine(settings)
     return relocate_misplaced_reaches(src, d8(filled), filled, dem, gt, utm_wkt(), "riverId", "nextRiverId", "area",
-                                      valid_mask=valid, settings=settings)
+                                      valid_mask=valid, settings=settings, land=land)
 
 
 def cells_of(geometry, gt=GT):
@@ -182,7 +193,7 @@ def test_a_line_well_above_a_path_through_a_pond_moves_onto_it():
 
     def run(settings):
         return relocate_misplaced_reaches(src, flowdir, filled, dem, GT, utm_wkt(), "riverId", "nextRiverId", "area",
-                                          settings=settings).geometry[0]
+                                          settings=fine(settings)).geometry[0]
 
     rows, cols = cells_of(run(None))
     beside = (cols >= 112) & (cols <= 143)
@@ -412,7 +423,7 @@ def test_a_line_on_ground_the_fill_flattened_stays_where_it_is():
 
     def moved(settings):
         out = relocate_misplaced_reaches(src, flowdir, filled, dem, GT, utm_wkt(), "riverId", "nextRiverId", "area",
-                                         settings=settings)
+                                         settings=fine(settings))
         return not out.geometry[0].equals(src.geometry[0])
 
     assert moved(ANY_PATH)
@@ -464,6 +475,107 @@ def test_a_line_up_the_valley_side_and_back_moves_though_its_path_is_shorter():
     # Held by the length alone
     held = relocate(src, valley(), settings=RelocationSettings(meander_max_rise_m=np.inf))
     assert held.geometry[0].equals(src.geometry[0])
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# On a coarse DEM (RelocationSettings.coarse_cell_m)
+# ---------------------------------------------------------------------------------------------------------------
+
+def kept(out, src):
+    return out.geometry[0].equals(src.geometry[0])
+
+
+def floodplain():
+    """A floodplain 21 cells wide falling 0.01 m a cell eastward and rising 0.05 m a cell either side of a channel cut
+    0.4 m into it down row 50, between sides rising 1 m a cell."""
+    rows, cols = np.mgrid[0:ROWS, 0:COLS]
+    off = np.abs(rows - RIVER)
+    dem = 50.013 - 0.01 * cols + 0.05 * np.minimum(off, 10) + 1.0 * np.maximum(off - 10, 0)
+    dem[RIVER] -= 0.4
+    return dem
+
+
+def test_the_coarse_switch_lies_between_one_third_and_half_arc_second_dems():
+    def cell_m(arc_seconds, latitude):
+        degrees = arc_seconds / 3600
+        return math.sqrt(degrees * 111_320 * math.cos(math.radians(latitude)) * degrees * 110_574)
+
+    # A 1/3" cell is widest at the equator; a 0.5" cell is still wider than the switch at 55 degrees
+    assert cell_m(1 / 3, 0) < RelocationSettings().coarse_cell_m < cell_m(0.5, 55)
+
+
+def test_on_a_coarse_dem_a_line_up_its_valley_side_still_moves_onto_its_river():
+    src = network([(1, -1, line((RIVER - 8, 5), (RIVER - 8, COLS - 5)), 15.0)])
+    rows, _ = cells_of(relocate(src, valley(), coarse=True).geometry[0])
+    assert set(rows[:-9]) == {RIVER}
+
+
+def test_on_a_coarse_dem_a_path_that_rises_and_falls_off_its_line_keeps_the_line():
+    # The pitted bed of the lidar test above: a channel only falls, so on a coarse DEM a path that climbs out of pits
+    # crosses ground the fill leveled
+    dem = valley()
+    dem[RIVER, np.arange(COLS) % 3 != 0] -= 0.4
+    filled = fill(dem)
+    src = network([(1, -1, line((RIVER - 8, 5), (RIVER - 8, COLS - 5)), 15.0)])
+    assert kept(relocate(src, dem, filled=filled, coarse=True), src)
+    assert not kept(relocate(src, dem, filled=filled, settings=RelocationSettings(max_path_bump=None), coarse=True), src)
+    # Coarse only with cells over coarse_cell_m
+    assert not kept(relocate(src, dem, filled=filled, settings=RelocationSettings(coarse_cell_m=CELL + 1), coarse=True),
+                    src)
+
+
+def test_on_a_coarse_dem_a_narrow_river_down_a_steep_valley_keeps_its_line():
+    # Falling 1.5 m a cell (5%) between sides rising 3 m a cell: a steep valley holds the river where it is drawn
+    rows, cols = np.mgrid[0:ROWS, 0:COLS]
+    dem = 400.013 - 1.5 * cols + 3.0 * np.abs(rows - RIVER)
+    src = network([(1, -1, line((RIVER - 8, 5), (RIVER - 8, COLS - 5)), 15.0)])
+    assert not kept(relocate(src, dem), src)
+    assert kept(relocate(src, dem, coarse=True), src)
+    assert not kept(relocate(src, dem, settings=RelocationSettings(max_line_slope=None), coarse=True), src)
+    # A river the DEM resolves (here, every river) is trusted down a steep valley too
+    assert not kept(relocate(src, dem, settings=RelocationSettings(resolved_width_cells=0.0), coarse=True), src)
+
+
+def test_on_a_coarse_dem_a_narrow_rivers_path_that_floods_about_as_much_as_its_line_keeps_the_line():
+    # The line runs on the floodplain 4 cells off a shallow channel; flooded 1 m above themselves, both flood the same
+    # floodplain
+    dem = floodplain()
+    src = network([(1, -1, line((RIVER - 4, 5), (RIVER - 4, COLS - 5)), 15.0)])
+    assert not kept(relocate(src, dem), src)
+    assert kept(relocate(src, dem, coarse=True), src)
+    assert not kept(relocate(src, dem, settings=RelocationSettings(max_flood_ratio=None), coarse=True), src)
+
+
+def test_on_a_coarse_dem_a_narrow_rivers_path_over_open_ground_need_not_flood_less():
+    dem = floodplain()
+    src = network([(1, -1, line((RIVER - 4, 5), (RIVER - 4, COLS - 5)), 15.0)])
+    trees, grass = np.full(dem.shape, 10, np.uint8), np.full(dem.shape, 30, np.uint8)
+    assert kept(relocate(src, dem, coarse=True, land=trees), src)
+    assert not kept(relocate(src, dem, coarse=True, land=grass), src)
+    # Land cover on another grid is left out
+    assert kept(relocate(src, dem, coarse=True, land=grass[:10, :10]), src)
+    # Land cover given as a function is read only where the tree test needs it
+    assert not kept(relocate(src, dem, coarse=True, land=lambda: grass), src)
+
+    def unread():
+        raise AssertionError("land cover read on a DEM that isn't coarse")
+
+    assert not kept(relocate(src, dem, land=unread), src)
+    # Without tree_or_flood, a path under trees keeps its line though it floods far less
+    up_the_side = network([(1, -1, line((RIVER - 8, 5), (RIVER - 8, COLS - 5)), 15.0)])
+    strict = RelocationSettings(tree_or_flood=False)
+    assert not kept(relocate(up_the_side, valley(), settings=strict, coarse=True, land=grass), up_the_side)
+    assert kept(relocate(up_the_side, valley(), settings=strict, coarse=True, land=trees), up_the_side)
+
+
+def test_on_a_coarse_dem_the_clear_rise_rule_moves_no_reach():
+    # The flat valley floor of the clear-rise test above: on a coarse DEM, height alone is no reason to move
+    rows, cols = np.mgrid[0:ROWS, 0:COLS]
+    dem = 50.013 - 0.05 * cols + 1.0 * np.maximum(np.abs(rows - RIVER) - 10, 0)
+    src = network([(1, -1, line((RIVER - 18, 5), (RIVER - 18, COLS - 5)), 15.0)])
+    assert not kept(relocate(src, dem), src)
+    no_tests = RelocationSettings(max_path_bump=None, max_line_slope=None, max_tree_share=None, max_flood_ratio=None)
+    assert kept(relocate(src, dem, settings=no_tests, coarse=True), src)
 
 
 # ---------------------------------------------------------------------------------------------------------------

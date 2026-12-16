@@ -2371,18 +2371,30 @@ def _skipped_reaches_on_their_river(cells: np.ndarray, label: np.ndarray, drawn:
             elif joins.get(r):
                 heir, joint = max(joins[r], key=lambda join: (source.area[join[0]], join[0]))
                 start = int(np.flatnonzero(reach_cells[ra:rb] == joint)[0]) + ra
-            change = (idx[a + k:b], r, idx[ra:start], idx[start:rb] if r != d else idx[rb:rb], heir)
+                # R's cells above the heir's joint leave the network: not where another reach drains into them, which
+                # would then drain into no reach, an outlet partway down the network
+                if any(w != heir and int(np.flatnonzero(reach_cells[ra:rb] == c)[0]) + ra < start
+                       for w, c in joins[r]):
+                    continue
+                
+            # R is drawn in min_cells at least, as _drawn_cells leaves every reach: U's cells it takes are drawn as they
+            # were U's, short of where U ran beside the reach it joined, which can leave R fewer
+            own = int(drawn[idx[ra:rb]].sum()) if r == d else 0
+            topped = idx[a + k:a + k + min_cells] if int(drawn[idx[a + k:b]].sum()) + own < min_cells else idx[:0]
+            change = (idx[a + k:b], r, idx[ra:start], idx[start:rb] if r != d else idx[rb:rb], heir, topped)
             break
 
         if change is None:
             break
 
-        taken, r, left, inherited, heir = change
+        taken, r, left, inherited, heir, topped = change
         label[left] = -1
         drawn[left] = False
         if inherited.size:
             label[inherited] = heir
+            
         label[taken] = r
+        drawn[topped] = True
         restored += 1
 
     return label, drawn, restored

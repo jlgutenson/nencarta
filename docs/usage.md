@@ -8,9 +8,11 @@ a JSON file, the command line or Python, and all four take the same settings
 
 * A DEM, or a folder of them.
 * A stream network covering the DEM, with an ID for each reach and the ID of
-    the reach downstream. The IDs must match the flow source: `LINKNO` and
-    `DSLINKNO` for GEOGLOWS (its own or TDX-Hydro streams), `COMID` and
-    `TOCOMID` for the National Water Model (NHDPlus streams). Other names can be
+    the reach downstream. The IDs must match the flow source: `riverId` and
+    `nextRiverId` for GEOGLOWS V3 (the River Forecast System v3's streams, the
+    default), `LINKNO` and `DSLINKNO` for GEOGLOWS V2 (its own or TDX-Hydro
+    streams), `COMID` and `TOCOMID` for the National Water Model (NHDPlus
+    streams). Other names can be
     given with `stream_id_field` and `downstream_id_field`.
 * For the National Water Model, an API key (`nwm_api_key`).
 
@@ -160,9 +162,11 @@ without running them.
 
 * `forecast` (the default): the newest forecast, or the one issued on
     `forensic_forecast_date`. Each reach gets the median, minimum and maximum
-    of its forecast peak flows.
-* `return_period`: the 2- to 100-year flows in `return_periods`.
-    GEOGLOWS, or a `CUSTOM` source.
+    of its forecast peak flows. GEOGLOWS V2 or NWM: GEOGLOWS V3 has no
+    forecasts yet.
+* `return_period`: the return period flows in `return_periods` (2 to 100
+    years, 1.5 too for GEOGLOWS V3, or any of your own
+    `return_period_file`'s). GEOGLOWS, or a `CUSTOM` source.
 * `user`: your flow files (`user_flow_files`).
 
 When a flow file has several flows per reach, such as a forecast's median,
@@ -173,7 +177,8 @@ times, perturbed, in a run of its own, and its extent map gives the percentage
 of those simulations that flood each cell (see
 [Stochastic flood maps](configuration.md#stochastic-flood-maps)).
 
-GEOGLOWS covers the world. The National Water Model covers the United States,
+GEOGLOWS covers the world: V3 with its return periods and flow duration curves,
+V2 with forecasts too. The National Water Model covers the United States,
 with `NWM_short_range`, `NWM_medium_range` and `NWM_long_range` forecasts.
 
 ## Mapping neighbouring DEMs

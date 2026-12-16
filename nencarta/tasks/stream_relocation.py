@@ -22,11 +22,15 @@ the flow paths from where it comes in: at the first cell whose flow path follows
 in after leaving the domain (see _inflow_entries). Where the DEM dams a river -- a gorge narrower than a cell --
 filling floods the valley above, which can then drain some other way; breach_dammed_rivers burns the source line
 through such places before the DEM is filled.
+
+A coarse DEM can show a channel that isn't there. On one, a reach moves only where the DEM can be trusted along its
+path, and the pond and clear-rise rules move none (see RelocationSettings.coarse_cell_m).
 """
 from __future__ import annotations
 
 import heapq
 import warnings
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import geopandas as gpd
@@ -34,6 +38,7 @@ import numpy as np
 import pandas as pd
 import shapely
 from numba import njit
+from scipy import ndimage
 from scipy.spatial import cKDTree
 
 from nencarta.logger import LOG
@@ -117,6 +122,30 @@ class RelocationSettings:
     # as a path cutting across them.
     min_length_ratio: float = 0.9
     meander_max_rise_m: float = 1.5
+    # On a coarse DEM (cells over coarse_cell_m, the square root of a cell's width times its height), the pond and
+    # clear-rise rules move no reach, and a reach that would move keeps its line (see _Relocation._coarse_dem_allows)
+    # where:
+    # - its path, where more than 1.5 cells off its line, rises and falls max_path_bump m per km or more on the DEM
+    #   before filling (a channel only falls);
+    # - for a river narrower than resolved_width_cells cells (at width_per_sqrt_km2) whose path leaves its line (see
+    #   min_apart_m):
+    #   - its line falls max_line_slope or more; or
+    #   - its path, flooded flood_height_m above itself on the DEM before filling, floods more than max_flood_ratio of
+    #     the area its line does, unless less than max_tree_share of the ground within tree_reach_m of where they are
+    #     apart is tree cover (tree_class in the land cover). Without tree_or_flood, that much tree cover keeps the line
+    #     by itself.
+    # 11 m lies between 1/3" cells (at most 10.3 m) and 0.5" cells (over 11 m to about 59 degrees of latitude). None
+    # turns off the coarse rules, or any one test.
+    coarse_cell_m: float | None = 11.0
+    max_path_bump: float | None = 3.0
+    resolved_width_cells: float = 2.0
+    max_line_slope: float | None = 0.04
+    max_tree_share: float | None = 0.2
+    tree_class: int = 10
+    tree_reach_m: float = 60.0
+    tree_or_flood: bool = True
+    flood_height_m: float = 1.0
+    max_flood_ratio: float | None = 0.5
     # A moved reach is carried down D8 onto the line of the reach it flows into. Where that line is drawn a cell or
     # more off the river, D8 carries it on past the line's start, down the river beside it to where they cross, or a
     # reach or more down. So where the reach it flows into kept its line, a path that comes within junction_m of its
@@ -149,6 +178,7 @@ def relocate_misplaced_reaches(
         area_col: str,
         valid_mask: np.ndarray | None = None,
         settings: RelocationSettings | None = None,
+        land: np.ndarray | Callable[[], np.ndarray | None] | None = None,
 ) -> gpd.GeoDataFrame:
     """
     ``source_gdf`` with the reaches the DEM shows are off their river moved onto it (see the module), on the DEM
@@ -156,18 +186,21 @@ def relocate_misplaced_reaches(
     stream_conflation.D8_OFFSETS) and whose filled heights are ``filled``. ``area_col`` is the drainage area (km2) at
     each reach's outlet. Rows keep every column and their drawing direction; a moved reach in several parts becomes the
     path of its main stem, and a reach running off the DEM keeps its line there. Adds WHOLE_LINE_COLUMN, whether the
-    burn may cut the reach's line all along.
+    burn may cut the reach's line all along. ``land`` is ESA WorldCover on the DEM's grid, or a function that reads
+    it, called only if the tree test on a coarse DEM needs it (see RelocationSettings.coarse_cell_m); without it, or
+    on another grid, that test is skipped.
     """
     settings = settings or RelocationSettings()
     if source_gdf.empty:
         return source_gdf
     
     relocation = _Relocation(source_gdf, flowdir, filled, dem, geotransform, projection, id_col, ds_col, area_col,
-                             valid_mask, settings)
+                             valid_mask, settings, land)
     relocation.run()
     LOG.info(f"{len(relocation.paths)} of {len(source_gdf)} reaches moved onto the D8 paths their lines drain along.")
     LOG.info(f"Kept where they were: {relocation.off_channel} whose paths the DEM shows no more channel along than their lines.")
     LOG.info(f"{relocation.shortcut} whose paths cut their meanders.")
+    LOG.info(f"{relocation.coarse_kept} whose paths the coarse DEM can't be trusted along.")
     LOG.info(f"{relocation.stranded} whose paths are neither their river nor drain on to the next reach.")
     LOG.info(f"{len(relocation.trails)} moved reaches keep their lines below and {len(relocation.leads)} above where their paths don't reach the reaches they join.")
     LOG.info(f"{relocation.past_junction} of the former where their paths ran on past the next reach's start.")
@@ -176,7 +209,7 @@ def relocate_misplaced_reaches(
 
 class _Relocation:
     def __init__(self, source_gdf, flowdir, filled, dem, geotransform, projection, id_col, ds_col, area_col, valid_mask,
-                 settings):
+                 settings, land=None):
         self.source_gdf, self.id_col, self.settings = source_gdf, id_col, settings
         self.gt = tuple(geotransform)
         self.flow = flow = FlowNetwork(flowdir, geotransform, projection, valid_mask)
@@ -191,6 +224,7 @@ class _Relocation:
         # worked out in double precision all the same (see _flat_water, _line_above)
         raw = np.asarray(dem)
         self.raw = raw if raw.dtype == np.float32 else np.asarray(raw, np.float64)
+        self._land = land
         self._turn_lone_reaches_downhill()
         self.inflow = self._with_inflow()
         self.F = flow.channel_area_km2.reshape(self.nrows, self.ncols)
@@ -295,7 +329,7 @@ class _Relocation:
             if path is not None and path.size >= 2:
                 self.paths[x] = path
 
-        self.off_channel = self.shortcut = 0
+        self.off_channel = self.shortcut = self.coarse_kept = 0
         voted = dict(self.paths)
         self.reach_area = area
         self.water = self._flat_water()
@@ -318,6 +352,9 @@ class _Relocation:
             elif self._length_ratio(x) < s.min_length_ratio and self._line_above(x) < s.meander_max_rise_m:
                 del self.paths[x]
                 self.shortcut += 1
+            elif not self._coarse_dem_allows(x):
+                del self.paths[x]
+                self.coarse_kept += 1
 
         # Each reach is carried down D8 from its end onto the line of the reach it flows into (or of that reach's main
         # upstream reach, beside which a tributary may join): its new line where it moved, else its own
@@ -615,7 +652,7 @@ class _Relocation:
             on_line = self._on_channel(x, line_off).mean()
             return on_path >= on_line + s.apart_channel_gain or (rise >= s.channel_depth_m and on_path >= on_line)
 
-        if self._raised(line_off).mean() >= s.min_pond_share:
+        if self._coarse() or self._raised(line_off).mean() >= s.min_pond_share:
             return False
 
         through_a_pond = self._raised(path_off).mean() >= s.min_pond_share
@@ -640,6 +677,105 @@ class _Relocation:
             return np.inf
         
         return float(np.hypot(*np.diff(centres, axis=0).T).sum()) / stretch
+
+    def _coarse(self) -> bool:
+        """Whether the DEM is coarse (see RelocationSettings.coarse_cell_m)."""
+        return self.settings.coarse_cell_m is not None and self.R > self.settings.coarse_cell_m
+
+    def _land_cover(self) -> np.ndarray | None:
+        """The land cover on the DEM's grid, read the first time it's asked for; None without it or on another grid."""
+        if callable(self._land):
+            self._land = self._land()
+        if self._land is not None and np.shape(self._land) != self.raw.shape:
+            self._land = None
+        return self._land
+
+    def _coarse_dem_allows(self, x: int) -> bool:
+        """Whether the DEM can be trusted along reach x's path (see RelocationSettings.coarse_cell_m); always on a
+        DEM that isn't coarse."""
+        s = self.settings
+        if not self._coarse():
+            return True
+
+        h = self._line_beside_path(x)
+        line_cells = np.unique(self._cells(h))
+        if s.max_path_bump is not None:
+            path = np.asarray(self.paths[x], np.int64)
+            if len(line_cells) and len(path) >= 2:
+                off = path[cKDTree(self._centres(line_cells)).query(self._centres(path))[0] > 1.5 * self.R]
+                z = self.raw.ravel()[off].astype(np.float64)
+                z = z[np.isfinite(z)]
+                if len(z) >= self._fewest_apart():
+                    dz = np.diff(z)
+                    bump = min(dz[dz > 0].sum(), -dz[dz < 0].sum()) / (len(off) * self.R / 1000.0)
+                    if bump >= s.max_path_bump:
+                        return False
+                    
+        if s.width_per_sqrt_km2 * np.sqrt(max(float(self.reach_area[x]), 0.0)) >= s.resolved_width_cells * self.R:
+            return True
+
+        path_cells = np.unique(self.paths[x])
+        if len(line_cells) == 0:
+            return True
+        
+        line_xy, path_xy = self._centres(line_cells), self._centres(path_cells)
+        line_apart = cKDTree(path_xy).query(line_xy)[0] > 1.5 * self.R
+        path_apart = cKDTree(line_xy).query(path_xy)[0] > 1.5 * self.R
+        fewest = self._fewest_apart()
+        if line_apart.sum() < fewest or path_apart.sum() < fewest:
+            return True
+        
+        if s.max_line_slope is not None:
+            run = float(np.hypot(*np.diff(h, axis=0).T).sum()) if len(h) >= 2 else 0.0
+            if run > 0:
+                ends = self.raw.ravel()[self._cells(h[[0, -1]])].astype(np.float64)
+                if np.isfinite(ends).all() and abs(ends[0] - ends[1]) / run >= s.max_line_slope:
+                    return False
+                
+        land = self._land_cover() if s.max_tree_share is not None else None
+        if land is not None:
+            rr, cc = np.divmod(np.concatenate([line_cells[line_apart], path_cells[path_apart]]), self.ncols)
+            k = max(1, int(round(s.tree_reach_m / self.R)))  # noqa: RUF046
+            r0, c0 = max(int(rr.min()) - k, 0), max(int(cc.min()) - k, 0)
+            sub = land[r0:int(rr.max()) + k + 1, c0:int(cc.max()) + k + 1]
+            near = np.zeros(sub.shape, bool)
+            near[rr - r0, cc - c0] = True
+            trees = float((sub[ndimage.binary_dilation(near, iterations=k)] == s.tree_class).mean())
+            if trees < s.max_tree_share:
+                return True
+            if not s.tree_or_flood:
+                return False
+            
+        if s.max_flood_ratio is None:
+            return True
+        
+        return self._flooded(line_cells, path_cells)
+
+    def _flooded(self, line_cells: np.ndarray, path_cells: np.ndarray) -> bool:
+        """Whether a path (``path_cells``, flat indices) floods at most max_flood_ratio of the area its line beside it
+        (``line_cells``) does, each flooded flood_height_m above itself (see RelocationSettings.coarse_cell_m)."""
+        s = self.settings
+        rows, cols = np.divmod(np.concatenate([line_cells, path_cells]), self.ncols)
+        m = int(max(15, np.ceil(300.0 / self.R)))
+        r0, r1 = max(int(rows.min()) - m, 0), min(int(rows.max()) + m + 1, self.raw.shape[0])
+        c0, c1 = max(int(cols.min()) - m, 0), min(int(cols.max()) + m + 1, self.raw.shape[1])
+        z = np.asarray(self.raw[r0:r1, c0:c1], np.float64)
+        valid = self.valid[r0:r1, c0:c1] & np.isfinite(z)
+        z = np.where(valid, z, np.inf)
+
+        def area(cells):
+            r, c = np.divmod(cells, self.ncols)
+            r, c = r - r0, c - c0
+            mask = np.zeros(z.shape, bool)
+            mask[r, c] = True
+            ir, ic = ndimage.distance_transform_edt(~mask, return_distances=False, return_indices=True)
+            wet = valid & (z <= z[ir, ic] + s.flood_height_m)
+            wet[r, c] = True
+            labels, _ = ndimage.label(wet, structure=np.ones((3, 3)))
+            keep = np.unique(labels[r, c])
+            return int(np.bincount(labels.ravel())[keep[keep > 0]].sum())
+
+        return area(path_cells) <= s.max_flood_ratio * max(area(line_cells), 1)
 
     def _fewest_apart(self) -> int:
         """How many cells, or vertices about a cell apart, a line and its path have to be apart over at least to be

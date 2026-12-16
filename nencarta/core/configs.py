@@ -9,6 +9,7 @@ from nencarta.core.defaults import (
     DEFAULT_CONFIG,
     DEFAULT_CURVE2FLOOD_ARGS,
     DEFAULT_FLDPLN_LIBRARY_ARGS,
+    GEOGLOWS_V3_RETURN_PERIODS,
     MOVED_KEYS,
     VALID_RETURN_PERIODS,
 )
@@ -23,7 +24,8 @@ from nencarta.core.model_args import (
 from nencarta.logger import LOG
 
 # The reach ID and downstream reach ID attributes of each source's stream networks; a custom network's must be given
-STREAM_ID_FIELDS = {"GEOGLOWS": ("LINKNO", "DSLINKNO"), "NWM": ("COMID", "TOCOMID"), "CUSTOM": (None, None)}
+STREAM_ID_FIELDS = {"GEOGLOWS_V3": ("riverId", "nextRiverId"), "GEOGLOWS": ("LINKNO", "DSLINKNO"),
+                    "NWM": ("COMID", "TOCOMID"), "CUSTOM": (None, None)}
 
 # The hours each NWM forecast is issued at
 NWM_FORECAST_HOURS = {
@@ -326,21 +328,42 @@ class NencartaConfig:
         
         return bbox
 
+    def _flow_numbers(self, key: str) -> list[int | float]:
+        """``key``'s numbers as a list, whole ones as ints, so that they name their flows as they always have: rp2, not
+        rp2.0."""
+        values = self.get(key)
+        if isinstance(values, str) or not isinstance(values, Sequence):
+            values = [values]
+
+        try:
+            numbers = [float(value) for value in values]
+        except (TypeError, ValueError):
+            raise ValueError(f"Watershed '{self.get('name', 'unknown')}' has non-numeric values in '{key}': "
+                             f"{values}.") from None
+        return [int(number) if number.is_integer() else number for number in numbers]
+
     def validate_return_periods(self):
-        """Return the return periods as ints, checked to be ones nencarta has flows for."""
+        """
+        Return the return periods to map, whole ones as ints: GEOGLOWS V2's and NWM's (VALID_RETURN_PERIODS), GEOGLOWS
+        V3's (GEOGLOWS_V3_RETURN_PERIODS, 1.5 among them: rp1.5), or, from your own return_period_file or
+        reanalysis_file, any of theirs, which the file is checked for when the flows to map are written.
+        """
         return_periods = self.get("return_periods")
         if return_periods and self.floodmap_mode == FloodMapMode.RETURN_PERIOD:
-            if isinstance(return_periods, str) or not isinstance(return_periods, Sequence):
-                return_periods = [return_periods]
-
-            try:
-                return_periods = [int(rp) for rp in return_periods]
-            except ValueError:
-                raise ValueError(f"Watershed '{self.get('name', 'unknown')}' has non-numeric values in 'return_periods': {return_periods}. All return periods must be whole numbers.")
-
-            invalid = [rp for rp in return_periods if rp not in VALID_RETURN_PERIODS]
+            return_periods = self._flow_numbers("return_periods")
+            own_flows = self.get("reanalysis_file") or (self.get("return_period_file")
+                                                        and not self.streamflow_source.is_nwm())
+            if own_flows:
+                invalid = [rp for rp in return_periods if not rp > 0]
+                must = "Return periods must be above 0"
+            else:
+                valid = GEOGLOWS_V3_RETURN_PERIODS if self.streamflow_source == StreamflowSource.GEOGLOWS_V3 \
+                    else VALID_RETURN_PERIODS
+                invalid = [rp for rp in return_periods if rp not in valid]
+                must = (f"{self.streamflow_source}'s are {', '.join(f'{rp:g}' for rp in valid)}, unless your own "
+                        f"'return_period_file' has others")
             if invalid:
-                raise ValueError(f"Invalid return periods {invalid}. Must be a subset of {set(VALID_RETURN_PERIODS)}.")
+                raise ValueError(f"Invalid return periods {invalid}. {must}.")
 
         return return_periods
 
@@ -421,7 +444,9 @@ class NencartaConfig:
 
         self.streamflow_source: StreamflowSource = StreamflowSource.from_string(self.get("streamflow_source"))
         source_id_fields = STREAM_ID_FIELDS["NWM" if self.streamflow_source.is_nwm() else
-                                            "CUSTOM" if self.streamflow_source == StreamflowSource.CUSTOM else "GEOGLOWS"]
+                                            "CUSTOM" if self.streamflow_source == StreamflowSource.CUSTOM else
+                                            "GEOGLOWS_V3" if self.streamflow_source == StreamflowSource.GEOGLOWS_V3 else
+                                            "GEOGLOWS"]
         self.stream_id_field: str = self.get("stream_id_field") or source_id_fields[0]
         self.downstream_id_field: str = self.get("downstream_id_field") or source_id_fields[1]
         self.forensic_forecast_date: str | None = self.validate_forecast_date()

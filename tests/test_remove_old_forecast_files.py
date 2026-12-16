@@ -14,7 +14,8 @@ def make_workspace(workspace_tmp, **overrides) -> Workspace:
     dem.parent.mkdir(exist_ok=True)
     dem.touch()
     config = {"name": "example", "dem": str(dem), "flowline": str(workspace_tmp / "streams.gpkg"),
-              "output_dir": str(workspace_tmp / "out"), "remove_old_forecast_files": True, "age_of_forecast_days": 7}
+              "output_dir": str(workspace_tmp / "out"), "remove_old_forecast_files": True, "age_of_forecast_days": 7,
+              "streamflow_source": "GEOGLOWS_V2"}  # GEOGLOWS V3 has no forecasts
     config.update(overrides)
     workspace = Workspace(NencartaConfig(config), dem)
     workspace.flood_folder.mkdir(parents=True)

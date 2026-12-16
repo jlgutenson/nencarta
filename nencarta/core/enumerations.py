@@ -40,11 +40,13 @@ class FloodMapMode(NencartaEnum):
 
 class StreamflowSource(NencartaEnum):
     """
-    Where the flows come from. 'geoglows' (from before GEOGLOWS V3) means GEOGLOWS V2. CUSTOM downloads nothing: the
-    flows come from your files, and the stream network's ID fields have to be given.
+    Where the flows come from. GEOGLOWS V3 (the River Forecast System v3) is the default: its published return periods
+    and flow duration curves, without forecasts so far. 'geoglows' (from before GEOGLOWS V3) means GEOGLOWS V2. CUSTOM
+    downloads nothing: the flows come from your files, and the stream network's ID fields have to be given.
     """
+    GEOGLOWS_V3 = 'geoglows_v3'
     GEOGLOWS_V2 = 'geoglows_v2'
-    GEOGLOWS = 'geoglows_v2'  # the same source, by its old name
+    GEOGLOWS = 'geoglows_v2'  # GEOGLOWS V2, by its old name
     NWM_SHORT_RANGE = 'nwm_short_range'
     NWM_MEDIUM_RANGE = 'nwm_medium_range'
     NWM_LONG_RANGE = 'nwm_long_range'
@@ -55,6 +57,9 @@ class StreamflowSource(NencartaEnum):
         if isinstance(value, str) and value.lower() == 'geoglows':
             return cls.GEOGLOWS_V2
         return None
+
+    def is_geoglows(self) -> bool:
+        return self in {self.GEOGLOWS_V2, self.GEOGLOWS_V3}
 
     def is_nwm(self) -> bool:
         return self in {

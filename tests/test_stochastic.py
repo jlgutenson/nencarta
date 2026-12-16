@@ -143,7 +143,7 @@ def test_an_event_s_config_maps_its_own_flows_into_maps_named_after_it(workspace
 
 
 def test_a_forecast_event_s_maps_are_named_after_the_forecast_and_the_event(workspace_tmp):
-    workspace = make_workspace(workspace_tmp, curve2flood_args=STOCHASTIC)
+    workspace = make_workspace(workspace_tmp, curve2flood_args=STOCHASTIC, streamflow_source="GEOGLOWS_V2")
     workspace.configs.forecastdate = "20261203"
     event = FlowEvent("median", workspace_tmp / "median.csv")
 
