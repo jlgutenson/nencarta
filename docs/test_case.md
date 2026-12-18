@@ -168,6 +168,10 @@ the DEM. Use this lake input whether you supply an API key or the
 flow-statistics CSV. Keep **Remake everything that already exists** on
 when rebuilding a previous run with this lake input.
 
+There is also an option to filter oceans (`ocean`) but since we're testing in Kentucky,
+we won't need that filter. That is, unless we can sell you some ocean front 
+property in Kentucky...
+
 ### Choose an NWM API key or the supplied flow-statistics file
 
 **If you have an NWM API key, please provide it** in **NWM API key** on
