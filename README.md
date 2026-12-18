@@ -1,6 +1,10 @@
 # About NenCarta
 NenCarta makes riverine flood inundation maps from a DEM and a stream network, using the Automated Rating Curve (ARC) tool, Curve2Flood, and streamflow from the GEOGLOWS ECMWF Streamflow Service or the National Water Model. For the coterminous United States, NenCarta can then estimate direct flood consequences from the flood maps using Go-Consequences and the National Structure Inventory (NSI).
 
+Here is a video overview of how NenCarta conducts flood inundation mapping.
+
+[![Watch the NenCarta flood inundation mapping overview](https://img.youtube.com/vi/CmzpO5k4In4/hqdefault.jpg)](https://www.youtube.com/watch?v=CmzpO5k4In4)
+
 Here is an overview of how NenCarta produces flood inundation maps and performs consequence assessment.
 
 ![NenCarta Overview](docs/figures/workflow.png)
