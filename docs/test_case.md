@@ -54,15 +54,23 @@ you supply the CSV described below.
 
 ## 2. Download and arrange the inputs
 
-Download the data from the
+Download the DEM, stream network, and Manning's n table from the
 [Kentucky test dataset on HydroShare](https://www.hydroshare.org/resource/ed41fdba26604fb895a448a0b8d373b6/).
-Its file listing contains `DEM.tif`, `DEM.vrt`,
-`StreamShapefile_NHDPlusv21.gpkg`,
-`Rickys_FLDPLN_AR_Manning_n_MED.txt`, and `NWM_return_period_data.csv`.
-The CSV provides flow statistics for users without an NWM API key.
-This configuration uses `DEM.tif`
-directly; the VRT is not needed. If you download the complete resource,
-extract it and locate those files before arranging them as follows:
+Use `DEM.tif`, `StreamShapefile_NHDPlusv21.gpkg`, and
+`Rickys_FLDPLN_AR_Manning_n_MED.txt`. This configuration uses `DEM.tif`
+directly; `DEM.vrt` is not needed.
+
+Download these additional inputs from their separate HydroShare resources:
+
+| Input | HydroShare resource | File to download |
+| --- | --- | --- |
+| Flow statistics, if you have no NWM API key | [NWM return-period data](https://www.hydroshare.org/resource/47ec7f3e6ab84aebadf451872417a324/) | `NWM_return_period_data.csv` |
+| Lake polygons, required for this test case with either flow option | [Lake polygons](https://www.hydroshare.org/resource/8f26194f82a5443aad709da476b34f61/) | `all_lakes_filtered_trimmed_tiled.parquet` |
+
+Use the flow-statistics CSV from the linked NWM return-period resource for
+this walkthrough. For lakes, download the GeoParquet file (about 446 MB);
+the GeoPackage in the same resource is an alternative format and is not
+needed when using the GeoParquet file. Arrange the downloaded files as follows:
 
 ```text
 Test_Cases/KY_Devcon/
@@ -70,6 +78,8 @@ Test_Cases/KY_Devcon/
         DEM.tif
     StrmShp/
         StreamShapefile_NHDPlusv21.gpkg
+    Lakes/
+        all_lakes_filtered_trimmed_tiled.parquet
     Rickys_FLDPLN_AR_Manning_n_MED.txt
     NWM_return_period_data.csv             # Use if you have no NWM API key
     Results/                              # NenCarta writes here
@@ -82,8 +92,9 @@ C:/Users/jlgut/OneDrive/Desktop/nencarta_libraries/Test_Cases/KY_Devcon
 ```
 
 If your data is elsewhere, select your local files and output folder in
-the GUI. Enter paths for the DEM, stream network, Manning's n table, and
-output folder. Without an NWM API key, also select the flow-statistics CSV.
+the GUI. Enter paths for the DEM, stream network, Manning's n table, lake
+polygons, and output folder. Without an NWM API key, also select the
+flow-statistics CSV.
 
 The stream network must retain `COMID` and `TOCOMID`, the default reach
 and downstream reach IDs for NWM. This example also uses `StreamOrde` for
@@ -142,6 +153,21 @@ To use the default a priori table in a separate comparison run, select
 **NenCarta's table, for ESA WorldCover** instead. Keep **My own table**
 selected to reproduce this walkthrough.
 
+### Download the lake polygons
+
+Download
+[`all_lakes_filtered_trimmed_tiled.parquet`](https://www.hydroshare.org/resource/8f26194f82a5443aad709da476b34f61/data/contents/all_lakes_filtered_trimmed_tiled.parquet)
+from the lake-polygons resource and place it in `KY_Devcon/Lakes`.
+On **Preprocessing**, under **Lakes and Ocean**, use **Browse...** beside
+**Lake polygons** (`lakes`) to select the file. Leave **Lake filter JSON**
+empty; this walkthrough uses the polygons with `Curve2Flood-FLDPLNpy`.
+
+The polygons let NenCarta cut the moved stream network at lakes and keep
+lakes out of the FLDPLN library. NenCarta reads the polygons overlapping
+the DEM. Use this lake input whether you supply an API key or the
+flow-statistics CSV. Keep **Remake everything that already exists** on
+when rebuilding a previous run with this lake input.
+
 ### Choose an NWM API key or the supplied flow-statistics file
 
 **If you have an NWM API key, please provide it** in **NWM API key** on
@@ -153,8 +179,9 @@ launch the GUI from that terminal and leave the key field blank. See the
 link.
 
 **If you do not have a key**, download
-[`NWM_return_period_data.csv`](https://www.hydroshare.org/resource/ed41fdba26604fb895a448a0b8d373b6/data/contents/NWM_return_period_data.csv)
-from the HydroShare resource and place it directly in `KY_Devcon`. Leave
+[`NWM_return_period_data.csv`](https://www.hydroshare.org/resource/47ec7f3e6ab84aebadf451872417a324/data/contents/NWM_return_period_data.csv)
+from the [NWM return-period resource](https://www.hydroshare.org/resource/47ec7f3e6ab84aebadf451872417a324/)
+and place it directly in `KY_Devcon`. Leave
 **NWM API key** blank. On **Preprocessing**, use **Browse...** beside
 **Flow statistics file** (`reanalysis_file`) to select:
 
@@ -247,8 +274,15 @@ In **Hydrography**, enter:
 | Drainage area field (km²) (`area_km2_field`) | `TotDASqKM` |
 | Process only some stream orders | **Off** |
 
-Leave the optional **Lake filter JSON**, **Lake polygons**, and **Ocean
-polygons** inputs empty. In **Land Cover**, leave **Use land cover tiles
+In **Lakes and Ocean**, enter:
+
+| GUI control | Entry |
+| --- | --- |
+| Lake filter JSON (`lake_filter_json`) | Leave empty |
+| Lake polygons (`lakes`) | `C:/Users/jlgut/OneDrive/Desktop/nencarta_libraries/Test_Cases/KY_Devcon/Lakes/all_lakes_filtered_trimmed_tiled.parquet` |
+| Ocean polygons (`ocean`) | Leave empty |
+
+In **Land Cover**, leave **Use land cover tiles
 instead of downloading them** off and set **Land cover value of water** to
 `80`. In **Water Mask**, choose **The streams and the water beside them at
 the river's level**. This keeps `use_specified_depth_for_bathy_mask` false.
@@ -387,7 +421,8 @@ settings and [GUI usage](usage.md#gui) for general interface behaviour.
    Confirm the watershed name, input paths, `NWM_medium_range`, forecast
    date `20250214`, and hour `00`. If no API key is supplied, confirm
    `reanalysis_file` points to the downloaded `NWM_return_period_data.csv`.
-   Check that the depth power-law coefficients
+   Confirm `lakes` points to `all_lakes_filtered_trimmed_tiled.parquet` in
+   your `Lakes` folder. Check that the depth power-law coefficients
    are absent, `Bathy_Use_Banks` and `Standard_Step` are true, and depth and
    WSE maps are enabled. The preview is a review of the GUI entries; parameter
    entry and execution stay in the GUI.
@@ -404,6 +439,8 @@ moves the streams onto DEM flow paths, prepares the stream raster and
 land cover, and either downloads flow statistics using the API key or
 reads the supplied `reanalysis_file`. Stream burning remains
 enabled even though the separate DEM-cleaning step is off.
+The supplied lake polygons cut the moved stream network at lakes and
+exclude lakes from the FLDPLN library.
 
 Before rasterization, burning, or stream movement, NenCarta checks that each
 domain reach has usable flow statistics. Reaches missing from the table or
@@ -523,8 +560,8 @@ your forecasted flood map compare to what you see in these videos?
 
 | Symptom | Check |
 | --- | --- |
-| Input file not found | Download the DEM, stream network, and `Rickys_FLDPLN_AR_Manning_n_MED.txt` from HydroShare, plus `NWM_return_period_data.csv` if you have no API key. Use the GUI's **Browse...** buttons to select the local files and output folder. For roughness, select **My own table** on the **ARC** tab. |
-| Missing NWM API key | If you have a key, enter it on **Inputs** or set `NWM_API_KEY` before starting the GUI. Otherwise, download `NWM_return_period_data.csv` from HydroShare and select it under **Preprocessing → Flow statistics file** (`reanalysis_file`). Use a current NenCarta version with the key bypass. |
+| Input file not found | Download the DEM, stream network, and roughness table from the Kentucky resource; the lake GeoParquet from the lake-polygons resource; and, without an API key, the CSV from the NWM return-period resource linked above. Use the GUI's **Browse...** buttons to select the local files and output folder. For roughness, select **My own table** on the **ARC** tab. |
+| Missing NWM API key | If you have a key, enter it on **Inputs** or set `NWM_API_KEY` before starting the GUI. Otherwise, download `NWM_return_period_data.csv` from the [NWM return-period resource](https://www.hydroshare.org/resource/47ec7f3e6ab84aebadf451872417a324/) and select it under **Preprocessing → Flow statistics file** (`reanalysis_file`). Use a current NenCarta version with the key bypass. |
 | Unknown ARC or FLDPLN argument | Confirm the active environment has current ARC and Curve2Flood installations. Check argument names in the **More ARC settings** and **More FLDPLN library arguments** tables against [Configuration](configuration.md). |
 | Forecast download fails or falls back | Inspect the API/archive error and the flow-source messages. The requested historic forecast may be unavailable. A successful retrospective fallback changes the interpretation of the mapped flows. |
 | No streams or flow data in the domain | Check the DEM footprint and projection, network overlap, and the `COMID`, `TOCOMID`, and `TotDASqKM` fields. This configuration stops on an empty domain. |
@@ -535,10 +572,15 @@ your forecasted flood map compare to what you see in these videos?
 
 The teaching sequence is adapted from *Using Streamflow Forecasts to
 Produce Flood Impact Forecasts*, Joseph Gutenson and Mike Follum,
-CIROH DevCon, May 27, 2026. The data source for
-this walkthrough is the
-[HydroShare resource](https://www.hydroshare.org/resource/ed41fdba26604fb895a448a0b8d373b6/),
-replacing the workshop's original Google Drive download.
+CIROH DevCon, May 27, 2026. The terrain, stream network, and roughness
+table come from the
+[Kentucky HydroShare resource](https://www.hydroshare.org/resource/ed41fdba26604fb895a448a0b8d373b6/),
+replacing the workshop's original Google Drive download. Additional inputs
+come from the
+[NWM return-period resource](https://www.hydroshare.org/resource/47ec7f3e6ab84aebadf451872417a324/)
+for users without an API key and the
+[lake-polygons resource](https://www.hydroshare.org/resource/8f26194f82a5443aad709da476b34f61/)
+for both flow options.
 
 The default a priori roughness values and their modeling context are
 described in these journal articles:
