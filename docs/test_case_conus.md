@@ -1,4 +1,8 @@
-# Test case: eastern Kentucky flood mapping and impacts
+# Kentucky test case: CONUS flood mapping with the National Water Model
+
+This is the CONUS (contiguous United States) example, using NWM forecasts
+and U.S. building-impact data. For an OCONUS example using GEOGLOWS daily
+reanalysis, see the [Esmeraldas River, Ecuador test case](test_case_oconus.md).
 
 This walkthrough is adapted from the eastern Kentucky demo from the May 27, 2026
 CIROH DevCon workshop to make flood maps and estimate building damage with

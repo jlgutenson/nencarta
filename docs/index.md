@@ -25,8 +25,11 @@ Structure Inventory.
 * [Installation](installation.md) sets NenCarta up.
 * [Usage](usage.md) runs it, and [Configuration](configuration.md) describes
   every setting.
-* [Kentucky test case](test_case.md) walks through flood mapping and building
-  impacts with downloadable workshop data.
+* [Kentucky test case: CONUS / National Water Model](test_case_conus.md) walks
+  through forecast flood mapping and building impacts with downloadable
+  workshop data.
+* [Ecuador test case: OCONUS / GEOGLOWS](test_case_oconus.md) uses the GUI to
+  map the Esmeraldas River with daily reanalysis and six buffered FABDEM tiles.
 * [Python API](api.md) runs it from Python.
 * [How it works](methods.md) explains what it does to the streams, how it
   estimates the river bed, and how the flood maps are made.
