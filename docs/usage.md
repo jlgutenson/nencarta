@@ -14,7 +14,9 @@ a JSON file, the command line or Python, and all four take the same settings
     streams), `COMID` and `TOCOMID` for the National Water Model (NHDPlus
     streams). Other names can be
     given with `stream_id_field` and `downstream_id_field`.
-* For the National Water Model, an API key (`nwm_api_key`).
+* For the National Water Model, an API key (`nwm_api_key`) or a local
+    flow-statistics file, as demonstrated in the
+    [Kentucky test case](test_case_conus.md#2-download-and-arrange-the-inputs).
 
 ## What a run does
 
@@ -44,7 +46,8 @@ flowchart TD
 2. Takes the reaches that cross it, and can burn them into the DEM and move them
     onto its flow paths (see [Moving streams onto the DEM](methods.md#moving-streams-onto-the-dem)).
 3. Gets each reach's flow statistics from GEOGLOWS or the National Water Model,
-    and the flows to map: a forecast, return period flows, or your own.
+    and the flows to map: a forecast, historical reanalysis, return period
+    flows, or your own.
 4. Makes a land cover raster from ESA WorldCover, and gives each land cover a
     Manning's n.
 5. Runs ARC, which builds a rating curve for every stream cell and estimates
@@ -71,10 +74,10 @@ a field to see what it does.
     of DEMs, or one cut from source DEMs to a bounding box, optionally buffered),
     and the stream network and where its flows come from.
 * **Preprocessing**: the flows (the flow statistics, and which flood maps to
-    make: a forecast, your flow files or return periods), cleaning the DEM,
+    make: a forecast, reanalysis, your flow files or return periods), cleaning the DEM,
     moving and burning the streams, lakes, land cover, and the water mask.
 * **ARC**: the cross sections, bathymetry, slopes, Manning's n, advanced
-    settings (the standard step, valley cross sections and the DEM's edges)
+    settings (the standard step, valley cross sections, outlet exchange and the DEM's edges)
     and ARC's outputs.
 * **Mapping**: the flood mapper (with FLDPLN's settings when it is chosen) and
     the flood maps to write.
@@ -87,6 +90,15 @@ mapper, and a hidden field isn't sent: it takes its default. Quotes pasted
 around a path are dropped. **Validate** checks the settings, **Preview JSON**
 shows them as a watershed dictionary, and **Start Simulation** runs them and
 shows the log. The GUI remembers its fields between sessions.
+
+For complete GUI examples, follow either test case:
+
+* [CONUS: Eastern Kentucky / National Water Model](test_case_conus.md) maps
+    a forecast and estimates U.S. building impacts.
+* [OCONUS: Esmeraldas River, Ecuador / GEOGLOWS](test_case_oconus.md) maps
+    daily reanalysis across six buffered DEM tiles. It shows where to enable
+    outlet exchange on **ARC → Advanced**, how to run `pass1` for all tiles
+    before `pass2`, and how to reuse the hydraulic inputs for `20261129`.
 
 ## JSON file
 

@@ -460,9 +460,13 @@ puts it into the DEM the flood maps are made on (see
       An outlet with no neighbour's water nearby (none ran, or it failed) starts
       from normal depth.
 
-    Run `pass2` with `overwrite` false, so that it uses the inputs `pass1`
-    made. The water at the neighbours' points comes within centimetres of a full
-    ARC run's. Needs `buffer`, and `Standard_Step` in `arc_args`.
+    `pass2` can reuse the inputs `pass1` made with `overwrite` false. If
+    existing ARC products or FLDPLN libraries were built without outlet
+    exchange or with different hydraulic settings, use `overwrite` true to
+    rebuild them. Needs `buffer`, and `Standard_Step` in `arc_args`.
+    The [Ecuador GUI test case](test_case_oconus.md#6-validate-and-run-both-outlet-exchange-passes)
+    walks through both passes and then reuses the completed hydraulic inputs
+    to map another day's reanalysis flows.
 
 * <a id="json-outlet_exchange_dir"></a>`outlet_exchange_dir` (path): The folder the DEMs' `outlet_exchange`
     passes share. Empty: `output_dir/outlet_exchange`.

@@ -9,6 +9,16 @@ Structure Inventory.
 
 ![NenCarta workflow overview](figures/workflow.png)
 
+## Test cases
+
+Both walkthroughs use the NenCarta GUI and include downloadable input data.
+Each has its own entry in the documentation navigation.
+
+| Test case | Streamflows | What you will do |
+| --- | --- | --- |
+| [CONUS: Eastern Kentucky / National Water Model](test_case_conus.md) | NWM medium-range forecast issued February 14, 2025, at 00 UTC | Map flood extent, depth, and water surface elevation, then estimate building impacts with Go-Consequences and NSI. |
+| [OCONUS: Esmeraldas River, Ecuador / GEOGLOWS](test_case_oconus.md) | GEOGLOWS V2 daily reanalysis for November 28 and 29, 2026 | Process six buffered FABDEM tiles with outlet exchange (`pass1`, then `pass2`), reuse the hydraulic inputs for the next day's flows, and inspect estimated flooding near Quinindé. |
+
 ## Highlights
 
 * Run it from the GUI, a JSON file, the command line or Python.
@@ -25,11 +35,6 @@ Structure Inventory.
 * [Installation](installation.md) sets NenCarta up.
 * [Usage](usage.md) runs it, and [Configuration](configuration.md) describes
   every setting.
-* [Kentucky test case: CONUS / National Water Model](test_case_conus.md) walks
-  through forecast flood mapping and building impacts with downloadable
-  workshop data.
-* [Ecuador test case: OCONUS / GEOGLOWS](test_case_oconus.md) uses the GUI to
-  map the Esmeraldas River with daily reanalysis and six buffered FABDEM tiles.
 * [Python API](api.md) runs it from Python.
 * [How it works](methods.md) explains what it does to the streams, how it
   estimates the river bed, and how the flood maps are made.

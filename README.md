@@ -3,8 +3,10 @@ NenCarta makes riverine flood inundation maps from a DEM and a stream network, u
 
 ## Test cases
 
+Both test cases use the NenCarta GUI and provide downloadable input data.
+
 * [Eastern Kentucky: CONUS / National Water Model](docs/test_case_conus.md) uses NWM forecasts to map floods and estimate building impacts.
-* [Esmeraldas River, Ecuador: OCONUS / GEOGLOWS](docs/test_case_oconus.md) uses the NenCarta GUI and GEOGLOWS V2 daily reanalysis to map flood extent and depth across FABDEM tiles.
+* [Esmeraldas River, Ecuador: OCONUS / GEOGLOWS](docs/test_case_oconus.md) maps GEOGLOWS V2 daily reanalysis across six buffered FABDEM tiles using two-pass outlet exchange. Reuse the hydraulic inputs for the next day's flows and inspect estimated flooding near Quinindé.
 
 Here is a video overview of how NenCarta conducts flood inundation mapping.
 
