@@ -1,13 +1,6 @@
 # About NenCarta
 NenCarta makes riverine flood inundation maps from a DEM and a stream network, using the Automated Rating Curve (ARC) tool, Curve2Flood, and streamflow from the GEOGLOWS ECMWF Streamflow Service or the National Water Model. For the coterminous United States, NenCarta can then estimate direct flood consequences from the flood maps using Go-Consequences and the National Structure Inventory (NSI).
 
-## Test cases
-
-Both test cases use the NenCarta GUI and provide downloadable input data.
-
-* [Eastern Kentucky: CONUS / National Water Model](docs/test_case_conus.md) uses NWM forecasts to map floods and estimate building impacts.
-* [Esmeraldas River, Ecuador: OCONUS / GEOGLOWS](docs/test_case_oconus.md) maps GEOGLOWS V2 daily reanalysis across six buffered FABDEM tiles using two-pass outlet exchange. Reuse the hydraulic inputs for the next day's flows and inspect estimated flooding near Quinindé.
-
 Here is a video overview of how NenCarta conducts flood inundation mapping.
 
 [![Watch the NenCarta flood inundation mapping overview](https://img.youtube.com/vi/CmzpO5k4In4/hqdefault.jpg)](https://www.youtube.com/watch?v=CmzpO5k4In4)
@@ -19,6 +12,13 @@ Here is an overview of how NenCarta produces flood inundation maps and performs 
 # Documentation
 
 The full documentation is on our [Read the Docs page](https://nencarta.readthedocs.io/en/latest/index.html), including [how it works](https://nencarta.readthedocs.io/en/latest/methods.html), [every setting](https://nencarta.readthedocs.io/en/latest/configuration.html) and [the Python API](https://nencarta.readthedocs.io/en/latest/api.html).
+
+## Test cases
+
+Both test cases use the NenCarta GUI and provide downloadable input data.
+
+* [Eastern Kentucky: CONUS / National Water Model](https://nencarta.readthedocs.io/en/latest/test_case_conus.html) uses NWM forecasts to map floods and estimate building impacts.
+* [Esmeraldas River, Ecuador: OCONUS / GEOGLOWS](https://nencarta.readthedocs.io/en/latest/test_case_oconus.html) maps GEOGLOWS V2 daily reanalysis across six buffered FABDEM tiles using two-pass outlet exchange. Reuse the hydraulic inputs for the next day's flows and inspect estimated flooding near Quinindé.
 
 # Setting up NenCarta
 
