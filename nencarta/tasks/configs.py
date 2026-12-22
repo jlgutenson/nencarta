@@ -178,6 +178,12 @@ def forecast_postfix(configs: NencartaConfig, date: str, hour: str | None) -> st
     
     return f"Forecast_{date}"
 
+
+def reanalysis_postfix(configs: NencartaConfig) -> str:
+    """Label retrospective scenarios separately from forecasts and flow statistics."""
+    hour = f"_{configs.reanalysis_hour}" if configs.streamflow_source.is_nwm() else ""
+    return f"Reanalysis_{configs.reanalysis_date}{hour}"
+
 def flood_map_paths(workspace: Workspace, postfix: str) -> dict[str, Path]:
     """The flood maps whose names end with ``postfix``, by the mapper config key that writes each."""
     configs = workspace.configs
@@ -346,7 +352,7 @@ def define_mapper_bathymetry_config(workspace: Workspace) -> Path | None:
 
 def define_mapper_configs(workspace: Workspace, flow_file: Path, event: FlowEvent | None = None) -> Path:
     """
-    Write the flood mapper's config for one flow file: a forecast, a user flow file or a return period. Its flood
+    Write the flood mapper's config for one flow file: a forecast, reanalysis, user flows or a return period. Its flood
     maps are named after the flows. With ``event``, it maps that one of the flow file's events, from the event's own
     file, and the config and the flood maps are named after it too (see tasks.flow_files.split_flow_events).
     """
@@ -397,6 +403,9 @@ def define_mapper_configs(workspace: Workspace, flow_file: Path, event: FlowEven
         postfix += event_name
         config_path = workspace.file_path(workspace.ARC_Folder, 'ARC_Input_FloodForecast', config_ext, 'source', suffix=event_name,
                                           legacy=f"{configs.streamflow_source.file_prefix}_ARC_Input_{workspace.FileName}_FloodForecast{event_name}.{config_ext}")
+    elif configs.floodmap_mode == FloodMapMode.REANALYSIS:
+        postfix = f"_{reanalysis_postfix(configs)}{event_name}"
+        config_path = workspace.file_path(workspace.ARC_Folder, 'ARC_Input', config_ext, 'source', suffix=postfix)
     elif configs.floodmap_mode == FloodMapMode.USER:
         postfix = f"_{flow_file.stem}{event_name}"
         if not flow_file.exists():

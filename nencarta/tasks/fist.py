@@ -5,12 +5,13 @@ import pandas as pd
 from nencarta.core.enumerations import FloodMapMode
 from nencarta.core.model_config import ModelConfig
 from nencarta.logger import LOG
+from nencarta.tasks.configs import reanalysis_postfix
 from nencarta.workspace import Workspace
 
 
 def get_fist_inputs(workspace: Workspace, flow_file: Path) -> list[tuple]:
     """
-    The arguments for ARC's Curve-to-GeoJSON program, one set per flow column of a forecast or user flow file.
+    The arguments for ARC's Curve-to-GeoJSON program, one set per flow column of a forecast, reanalysis or user file.
     Each writes a GeoJSON of the water surface elevation at each stream cell, for FIST, from ARC's curve file, and
     marks the headwater (Seed) cells. A flow file's GeoJSONs are only remade when some are missing, or with
     overwrite. None are made without a curve file (make_curvefile), or in return_period mode.
@@ -27,13 +28,16 @@ def get_fist_inputs(workspace: Workspace, flow_file: Path) -> list[tuple]:
         date = configs.forensic_forecast_date or configs.forecastdate
         hour = configs.forensic_forecast_hour if configs.forensic_forecast_date else configs.forecasthour
         flows_name = f"_{date}_{hour}" if configs.streamflow_source.is_nwm() else f"_{date}"
+    elif configs.floodmap_mode == FloodMapMode.REANALYSIS:
+        SEED_File = workspace.file_path(workspace.FIST_Folder, 'Seed', 'parquet')
+        flows_name = f"_{reanalysis_postfix(configs)}"
     elif configs.floodmap_mode == FloodMapMode.USER:
         flow_name = flow_file.name.rsplit('.', 1)[0]
         SEED_File = workspace.file_path(workspace.FIST_Folder, 'Seed', 'parquet', suffix=f"_{flow_name}",
                                         legacy=f"{workspace.FileName}_{flow_name}_Seed.parquet")
         flows_name = f"_{flow_name}"
     else:
-        LOG.info(f"FIST inputs are made for forecasts and user flow files only, not in {configs.floodmap_mode} mode.")
+        LOG.info(f"FIST inputs are made for forecasts, reanalysis and user flow files, not in {configs.floodmap_mode} mode.")
         return []
 
     streamflow_forecast_df = pd.read_csv(flow_file)

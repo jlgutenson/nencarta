@@ -35,6 +35,7 @@ class NencartaEnum(StrEnum):
 
 class FloodMapMode(NencartaEnum):
     FORECAST = 'forecast'
+    REANALYSIS = 'reanalysis'
     USER = 'user'
     RETURN_PERIOD = 'return_period'
 

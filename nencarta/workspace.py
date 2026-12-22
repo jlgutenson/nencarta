@@ -14,7 +14,7 @@ FILE_BLURBS = (
     'flowdir',
     'StrmShp', 'StrmShp_relocated', 'STRM_Raster_Clean', 'matched', 'lakes', 'stream_info', 'fldpln_library',
     'LAND_Raster', 'AR_Manning_n_MED',
-    'Reanalysis', '2yr_flow_initial', 'rp', 'forecast', 'Flow_COMID_Q',
+    'Reanalysis', 'reanalysis_flow', '2yr_flow_initial', 'rp', 'forecast', 'Flow_COMID_Q',
     'ARC_Input_Bathy', 'ARC_Input_InitialFlood', 'ARC_Input_FloodForecast', 'ARC_Input',
     'VDT_Database_Initial', 'VDT_Database_Bathy', 'AP_Database_Bathy', 'CurveFile_Initial',
     'CurveFile_Bathy', 'XS', 'Representative_XS',
@@ -304,8 +304,8 @@ class Workspace:
             self.assigned_dem = self.file_path(self.DEM_folder, 'dem', ext, legacy=f"{self.FileName}.{ext}")
 
     def setup_fldpln_files(self):
-        """Add the FLDPLN library's path."""
-        self.fldpln_library = self.file_path(self.FLDPLN_Folder, 'fldpln_library', 'parquet', None)
+        """Give each DEM its own FLDPLN library, shared by that DEM's flow scenarios."""
+        self.fldpln_library = self.file_path(self.FLDPLN_Folder, 'fldpln_library', 'parquet')
 
     def __repr__(self):
         return f"Workspace(watershed={self.watershed}, output_dir={self.output_dir})"

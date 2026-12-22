@@ -9,7 +9,7 @@ from nencarta.core.defaults import (
     DEFAULT_CURVE2FLOOD_ARGS,
 )
 from nencarta.core.enumerations import FloodMapMode, Mapper, StreamflowSource
-from nencarta.workspace import Workspace
+from nencarta.workspace import Workspace, check_workspaces_do_not_share_folders
 
 
 def base_config(workspace_tmp: Path, **overrides) -> dict:
@@ -202,6 +202,24 @@ def test_workspace_bbox_names_synthetic_dem(workspace_tmp):
 
     assert workspace.FileName == "dem_-105.12346_40.12346_-104.12346_41.12346_buffered"
     assert workspace.assigned_dem.name.endswith(".tif")
+
+
+def test_custom_fldpln_library_names_retain_each_dem_prefix(workspace_tmp):
+    configs = NencartaConfig(base_config(workspace_tmp, mapper="Curve2Flood-FLDPLNpy",
+                                         file_names={"fldpln_library": "library"}))
+    first = Workspace(configs, workspace_tmp / "a.tif")
+    second = Workspace(configs, workspace_tmp / "b.tif")
+    assert first.fldpln_library == first.FLDPLN_Folder / "a_library.parquet"
+    assert second.fldpln_library == first.FLDPLN_Folder / "b_library.parquet"
+
+
+def test_short_fldpln_library_names_are_isolated_in_each_dems_folder(workspace_tmp):
+    configs = NencartaConfig(base_config(workspace_tmp, mapper="Curve2Flood-FLDPLNpy", short_file_names=True,
+                                         folder_paths={"default": "{name}/{dem}/{folder}"}))
+    members = [Workspace(configs, workspace_tmp / f"{name}.tif") for name in ("a", "b")]
+    check_workspaces_do_not_share_folders(members)
+    assert all(member.fldpln_library.name == "fldpln_library.parquet" for member in members)
+    assert members[0].fldpln_library != members[1].fldpln_library
 
 
 def test_short_file_names_accept_a_dem_used_as_is(workspace_tmp):

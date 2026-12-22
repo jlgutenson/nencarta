@@ -29,110 +29,6 @@ NWM_GOOGLE_STORAGE_URL = "https://storage.googleapis.com/national-water-model"
 #Links to all the Data=>  https://data.geoglows.org/available-data
 
 
-def _normalize_rivids(rivids):
-    return pd.Index(pd.Series(rivids).dropna().astype(int).unique())
-
-def _build_target_timestamp(forecastdate, forecasthour=None):
-    timestamp_text = forecastdate
-    timestamp_format = "%Y%m%d"
-
-    if forecasthour not in (None, ""):
-        timestamp_text = f"{forecastdate}{int(forecasthour):02d}"
-        timestamp_format = "%Y%m%d%H"
-
-    return pd.Timestamp(datetime.strptime(timestamp_text, timestamp_format))
-
-def _get_dataset_time_range(ds):
-    time_values = ds["time"].values
-    return pd.Timestamp(time_values[0]), pd.Timestamp(time_values[-1])
-
-def _finalize_single_value_forecast(flow_df, id_column, value_column, column_order):
-    if flow_df.empty:
-        raise ValueError("The retrospective selection returned no rows.")
-
-    df_max = flow_df[[id_column, value_column]].dropna(subset=[value_column]).copy()
-    if df_max.empty:
-        raise ValueError("The retrospective selection returned only missing streamflow values.")
-
-    df_max = df_max.rename(columns={id_column: "rivid"})
-    df_max["rivid"] = df_max["rivid"].astype(int)
-    df_max["median"] = df_max[value_column].astype(float).round(2)
-    df_max["min"] = df_max["median"]
-    df_max["max"] = df_max["median"]
-
-    return df_max[column_order]
-
-def _read_geoglows_retrospective_flow(forecastdate, rivids):
-    target_time = _build_target_timestamp(forecastdate)
-    normalized_rivids = _normalize_rivids(rivids)
-    retro_ds = xr.open_zarr(
-        "s3://geoglows-v2/retrospective/daily.zarr",
-        storage_options={"anon": True},
-    )
-
-    try:
-        flow_df = (
-            retro_ds[["Q"]]
-            .sel(river_id=normalized_rivids, time=target_time)
-            .to_dataframe()
-            .reset_index()
-        )
-    except KeyError as exc:
-        start_time, end_time = _get_dataset_time_range(retro_ds)
-        raise ValueError(
-            f"GEOGLOWS retrospective data are unavailable for {target_time:%Y-%m-%d}. "
-            f"Available dates span {start_time:%Y-%m-%d} through {end_time:%Y-%m-%d}."
-        ) from exc
-
-    LOG.info(
-        "Using GEOGLOWS retrospective daily streamflow fallback for %s",
-        target_time.strftime("%Y-%m-%d"),
-    )
-    return _finalize_single_value_forecast(
-        flow_df,
-        id_column="river_id",
-        value_column="Q",
-        column_order=["rivid", "median", "min", "max"],
-    )
-
-def _read_nwm_retrospective_flow(forecastdate, forecasthour, rivids):
-    if forecasthour in (None, ""):
-        raise ValueError("forecasthour is required for NWM retrospective fallback.")
-
-    target_time = _build_target_timestamp(forecastdate, forecasthour)
-    normalized_rivids = _normalize_rivids(rivids)
-    retro_ds = xr.open_zarr(
-        "s3://noaa-nwm-retrospective-3-0-pds/CONUS/zarr/chrtout.zarr",
-        storage_options={"anon": True},
-        consolidated=True,
-    )
-
-    try:
-        flow_df = (
-            retro_ds[["streamflow"]]
-            .sel(feature_id=normalized_rivids, time=target_time)
-            .to_dataframe()
-            .reset_index()
-        )
-    except KeyError as exc:
-        start_time, end_time = _get_dataset_time_range(retro_ds)
-        raise ValueError(
-            f"NWM retrospective data are unavailable for {target_time:%Y-%m-%d %H:%M:%S}. "
-            f"Available times span {start_time:%Y-%m-%d %H:%M:%S} through "
-            f"{end_time:%Y-%m-%d %H:%M:%S}."
-        ) from exc
-
-    LOG.info(
-        "Using NWM retrospective hourly streamflow fallback for %s",
-        target_time.strftime("%Y-%m-%d %H:%M:%S"),
-    )
-    return _finalize_single_value_forecast(
-        flow_df,
-        id_column="feature_id",
-        value_column="streamflow",
-        column_order=["rivid", "min", "max", "median"],
-    )
-
 def _nwm_google_forecast_specs(streamflow_source):
     if streamflow_source == StreamflowSource.NWM_SHORT_RANGE:
         return [("short_range", "short_range.channel_rt", range(1, 18))]
@@ -201,7 +97,7 @@ def _read_nwm_google_storage_forecast(forecastdate, forecasthour, rivids, stream
         raise ValueError("forecasthour is required for NWM Google Storage forecast fallback.")
 
     forecast_hour = int(forecasthour)
-    normalized_rivids = _normalize_rivids(rivids)
+    normalized_rivids = pd.Index(pd.Series(rivids).dropna().astype(int).unique())
     member_df_list = []
 
     LOG.info(
@@ -256,7 +152,7 @@ def Process_and_Write_Forecast_Data(forecastdate, forecasthour, rivids, CSV_File
     Write each river's forecast peak flow to ``CSV_File_Name`` and return it: the median, minimum and maximum,
     across the ensemble members, of each member's highest flow. NWM forecasts come from the NWM API, or NOAA's
     public Google Storage bucket if no API key is supplied or the API request fails. If no forecast can be read,
-    the retrospective flow on that date is used instead.
+    raise an error.
     """
     try:
         if streamflow_source == StreamflowSource.GEOGLOWS_V2:
@@ -359,28 +255,10 @@ def Process_and_Write_Forecast_Data(forecastdate, forecasthour, rivids, CSV_File
             raise ValueError("The primary forecast request returned no streamflow rows.")
 
     except Exception as forecast_exc:  # noqa: BLE001
-        LOG.warning(
-            "Primary %s streamflow access failed for forecastdate=%s forecasthour=%s. "
-            "Attempting retrospective fallback. Error: %s",
-            streamflow_source,
-            forecastdate,
-            forecasthour,
-            forecast_exc,
-        )
-
-        try:
-            if streamflow_source == StreamflowSource.GEOGLOWS_V2:
-                df_max = _read_geoglows_retrospective_flow(forecastdate, rivids)
-            elif streamflow_source.is_nwm():
-                df_max = _read_nwm_retrospective_flow(forecastdate, forecasthour, rivids)
-            else:
-                raise ValueError(f"streamflow_source {streamflow_source} not recognized.")
-        except Exception as retrospective_exc:
-            raise RuntimeError(
-                f"Unable to access {streamflow_source} streamflow for forecastdate={forecastdate} "
-                f"and forecasthour={forecasthour}. Forecast access failed with: {forecast_exc}. "
-                f"Retrospective fallback failed with: {retrospective_exc}"
-            ) from retrospective_exc
+        raise RuntimeError(
+            f"Unable to access {streamflow_source} forecast streamflow for forecastdate={forecastdate} "
+            f"and forecasthour={forecasthour}. Forecast access failed with: {forecast_exc}"
+        ) from forecast_exc
 
     #Write the output to a csv file
     df_max.to_csv(CSV_File_Name, index=False)

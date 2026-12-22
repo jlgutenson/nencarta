@@ -75,6 +75,7 @@ STREAMFLOW_SOURCE_LABELS = {
 }
 FLOODMAP_MODE_LABELS = {
     "Forecast": FloodMapMode.FORECAST.value,
+    "Reanalysis": FloodMapMode.REANALYSIS.value,
     "User flow files": FloodMapMode.USER.value,
     "Return periods": FloodMapMode.RETURN_PERIOD.value,
 }
@@ -130,6 +131,8 @@ UNDERLYING_NAMES = {
     "raise_errors_if_river_ids_missing": "raise_errors_if_river_ids_missing",
     "reanalysis_storage_options": "reanalysis_storage_options",
     "floodmap_mode": "floodmap_mode",
+    "reanalysis_date": "reanalysis_date",
+    "reanalysis_hour": "reanalysis_hour",
     "forensic_forecast_date": "forensic_forecast_date",
     "forensic_forecast_hour": "forensic_forecast_hour",
     "remove_old_forecast_files": "remove_old_forecast_files",
@@ -1349,6 +1352,9 @@ class FloodSimulationGUI(QMainWindow):
                         saved=_floodmap_mode_label(settings.value("floodmap_mode", _default("floodmap_mode"))))
         self._add_multi_files(group, "user_flow_files", "User flow files", _default("user_flow_files"), csv_files)
         self._add_return_periods(group, "return_periods", "Return periods", _default("return_periods"))
+        self._add_line(group, "reanalysis_date", "Reanalysis date (UTC)", "", placeholder="YYYYMMDD; required")
+        self._add_combo(group, "reanalysis_hour", "Reanalysis hour (UTC)",
+                        [""] + [f"{hour:02d}" for hour in range(24)], default="")
         self._add_line(group, "forensic_forecast_date", "Forecast date", "", placeholder="YYYYMMDD; default: the newest")
         self._add_combo(group, "forensic_forecast_hour", "Forecast hour (UTC)",
                         [""] + [f"{hour:02d}" for hour in range(24)], default="")
@@ -1362,6 +1368,8 @@ class FloodSimulationGUI(QMainWindow):
         self.show_when(lambda: not self._is_nwm() and self._on("include_fdc"), "fdc_file", "fdc_variable")
         self.show_when(lambda: mode() == FloodMapMode.USER.value, "user_flow_files")
         self.show_when(lambda: mode() == FloodMapMode.RETURN_PERIOD.value, "return_periods")
+        self.show_when(lambda: mode() == FloodMapMode.REANALYSIS.value, "reanalysis_date")
+        self.show_when(lambda: mode() == FloodMapMode.REANALYSIS.value and self._is_nwm(), "reanalysis_hour")
         self.show_when(lambda: mode() == FloodMapMode.FORECAST.value or self._downloads_dems(), "forensic_forecast_date")
         self.show_when(lambda: mode() == FloodMapMode.FORECAST.value and self._is_nwm(), "forensic_forecast_hour")
         self.show_when(lambda: mode() == FloodMapMode.FORECAST.value, "remove_old_forecast_files")

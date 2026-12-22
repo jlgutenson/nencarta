@@ -24,11 +24,7 @@ are written; the flood mapper uses the VDT database when both are supplied.
     With an NWM API key, NenCarta first tries the NWM forecast API, then the
     public Google Storage forecast archive. Without a key, it starts with
     the public archive; supply the flow-statistics CSV described below to
-    use this option. If no forecast is available, it attempts to use
-    the retrospective streamflow at the requested date and hour. Check the
-    run log: a retrospective fallback represents that time's flow, rather
-    than a forecast peak. The output filename alone does not distinguish
-    these cases.
+    use this option. If no forecast is available, the forecast request fails.
 
 ## 1. Prepare the software
 
@@ -199,8 +195,8 @@ hydraulic-library flow statistics, bypassing their download and allowing
 you to omit the API key. Keep **Streamflow source** set to **NWM Medium
 Range** and **Flood maps of** set to **Forecast**. The CSV does not contain
 the requested forecast; without a key, NenCarta retrieves forecast flows
-from the public NWM archive and uses the retrospective fallback described
-above if no forecast is available.
+from the public NWM archive. If no forecast is available, the forecast
+request fails.
 
 ## 3. Open the NenCarta GUI
 
@@ -527,8 +523,7 @@ Open QGIS, ArcGIS Pro, or another GIS application:
    mapped minimum, median, and maximum peak scenarios. They are scenario
    agreement percentages, rather than calibrated flood probabilities.
    For this medium-range forecast, the three scenarios can have different
-   extents. A retrospective fallback gives identical minimum, median, and
-   maximum flows instead. Water and stream cells are also included by
+   extents. Water and stream cells are also included by
    `Flood_WaterLC_and_STRM_Cells`.
 4. Add the `ARC_FloodWSE` raster. It gives water surface elevation in metres
    relative to the model DEM's vertical reference, rather than depth above
@@ -567,7 +562,7 @@ your forecasted flood map compare to what you see in these videos?
 | Input file not found | Download the DEM, stream network, and roughness table from the Kentucky resource; the lake GeoParquet from the lake-polygons resource; and, without an API key, the CSV from the NWM return-period resource linked above. Use the GUI's **Browse...** buttons to select the local files and output folder. For roughness, select **My own table** on the **ARC** tab. |
 | Missing NWM API key | If you have a key, enter it on **Inputs** or set `NWM_API_KEY` before starting the GUI. Otherwise, download `NWM_return_period_data.csv` from the [NWM return-period resource](https://www.hydroshare.org/resource/47ec7f3e6ab84aebadf451872417a324/) and select it under **Preprocessing → Flow statistics file** (`reanalysis_file`). Use a current NenCarta version with the key bypass. |
 | Unknown ARC or FLDPLN argument | Confirm the active environment has current ARC and Curve2Flood installations. Check argument names in the **More ARC settings** and **More FLDPLN library arguments** tables against [Configuration](configuration.md). |
-| Forecast download fails or falls back | Inspect the API/archive error and the flow-source messages. The requested historic forecast may be unavailable. A successful retrospective fallback changes the interpretation of the mapped flows. |
+| Forecast download fails | Inspect the API/archive error and the flow-source messages. The requested historic forecast may be unavailable. To map retrospective streamflow explicitly, select Reanalysis mode and set its date and hour. |
 | No streams or flow data in the domain | Check the DEM footprint and projection, network overlap, and the `COMID`, `TOCOMID`, and `TotDASqKM` fields. This configuration stops on an empty domain. |
 | Expected intermediate stream files are missing | `minimize_output_files: true` deletes the source and relocated stream outputs after moving them. Inspect `DEM_matched.parquet`. |
 | Flood maps exist but consequences are missing or incomplete | Check Docker is running, the `go-consequences:latest` image exists, and NSI requests succeeded. Read the consequences log; a flood map alone does not establish successful damage estimation. |

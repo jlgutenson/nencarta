@@ -239,14 +239,42 @@ or your own flows.
 
 * <a id="json-nwm_api_key"></a>`nwm_api_key` (text): Key for the NWM API, required for NWM sources unless
     `reanalysis_file` is supplied. With a supplied flow statistics file, the key may be omitted;
-    forecasts then use the public NWM Google Storage archive. If the forecast is unavailable,
-    NenCarta attempts its retrospective fallback. The key can also be set in the
+    forecasts then use the public NWM Google Storage archive. An unavailable forecast
+    produces an error; retrospective flows require `floodmap_mode: reanalysis`.
+    The key can also be set in the
     `NWM_API_KEY` environment variable. To get one, see
     [these instructions](https://docs.ciroh.org/docuhub-staging/docs/products/data-management/bigquery-api/).
 
 * <a id="json-floodmap_mode"></a>`floodmap_mode` (text, default `forecast`): Which flows to map:
-    `forecast` (a forecast), `user` (`user_flow_files`) or
-    `return_period` (`return_periods`).
+    `forecast` (a forecast), `reanalysis` (retrospective flows at an explicit time),
+    `user` (`user_flow_files`) or `return_period` (`return_periods`).
+    In `reanalysis` mode, select `GEOGLOWS_V2` (or `GEOGLOWS`) for daily flows,
+    or any NWM source for hourly NWM retrospective flows. GEOGLOWS V3 and
+    CUSTOM are not supported by this mode. During each DEM's flow-file
+    preparation, alongside forecast, user-flow and return-period processing,
+    NenCarta reads the requested retrospective flows for that DEM's model
+    stream IDs. Retrospective scenario flows are read only in this mode;
+    forecast failures never switch to reanalysis.
+    The flow file is saved in the DEM's `FLOW` folder and reused unless
+    `overwrite` is true. Missing IDs or unavailable times fail that DEM's
+    flow-file preparation through the pipeline's existing error handling.
+    Missing flow values are omitted; a DEM with no usable flows fails.
+    The flow table retains the readers' `median`, `min` and `max` columns,
+    which all contain the same retrospective value. Output names include
+    `Reanalysis_<date>` (and the NWM hour).
+
+* <a id="json-reanalysis_date"></a>`reanalysis_date` (text): Required in `reanalysis` mode:
+    a valid `YYYYMMDD` date in UTC, for example `"20200115"`.
+    This selects the retrospective day's flows, independently of
+    `forensic_forecast_date` and the flow statistics in `reanalysis_file`.
+
+* <a id="json-reanalysis_hour"></a>`reanalysis_hour` (text): Required for NWM `reanalysis` mode:
+    the UTC hour, `00` through `23`. All NWM source choices use the same
+    hourly retrospective dataset, without forecast issuance-hour restrictions.
+    Omit this option for GEOGLOWS V2 daily reanalysis.
+    Public retrospective reads need no API key; NWM flow statistics for
+    bathymetry and rating curves still require an API key or a supplied
+    `reanalysis_file`.
 
 * <a id="json-user_flow_files"></a>`user_flow_files` (path or list of paths): Flow files to map in `user`
     mode: CSV files with the reach ID in the first column and flows (m³/s) in the
@@ -325,8 +353,13 @@ or your own flows.
 
 * <a id="json-forensic_forecast_date"></a>`forensic_forecast_date` (text): Map the forecast issued on this date,
     `YYYYMMDD` in UTC, e.g. `"20250807"`. Default: the newest forecast.
-    GEOGLOWS forecasts are archived back to July 1, 2024. When a forecast can't be
-    read, the retrospective flow on that date is used instead.
+    GEOGLOWS forecasts are archived back to July 1, 2024. If the requested
+    forecast cannot be read, the DEM fails rather than substituting reanalysis.
+    Select `floodmap_mode: reanalysis` and set `reanalysis_date` (and
+    `reanalysis_hour` for NWM) to map retrospective streamflow explicitly.
+    Forecast CSVs saved by older versions may contain retrospective fallback
+    values without identifying their source. Use `overwrite: true` to
+    regenerate those cached forecast files with the current behavior.
 
 * <a id="json-forensic_forecast_hour"></a>`forensic_forecast_hour` (text): Hour (UTC) of a past NWM forecast:
     `00` to `23` for short range, `00`, `06`, `12` or `18` for medium
@@ -555,7 +588,7 @@ representative file triggers ARC again; use `overwrite` to regenerate old result
     `Clean`, `flowdir`, `StrmShp`, `StrmShp_relocated`,
     `STRM_Raster_Clean`, `matched`,
     `lakes`, `stream_info`, `fldpln_library`, `LAND_Raster`,
-    `AR_Manning_n_MED`, `Reanalysis`, `2yr_flow_initial`, `rp`,
+    `AR_Manning_n_MED`, `Reanalysis`, `reanalysis_flow`, `2yr_flow_initial`, `rp`,
     `forecast`, `Flow_COMID_Q`, `ARC_Input_Bathy`,
     `ARC_Input_InitialFlood`, `ARC_Input_FloodForecast`, `ARC_Input`,
     `VDT_Database_Initial`, `VDT_Database_Bathy`, `AP_Database_Bathy`,
@@ -789,7 +822,11 @@ Each DEM's outputs go in `<output_dir>/<name>`, one folder per kind:
 * `Bathymetry`: the water mask (and with `use_specified_depth_for_bathy_mask`,
     ARC's water mask, `depth_mask`), ARC's bathymetry (`ARC_Bathy`) and the DEM
     with bathymetry the flood maps are made on (`FS_Bathy`).
-* `FLDPLN`: the stream info table and the FLDPLN library.
+* `FLDPLN`: each DEM's stream info table and `<DEM>_fldpln_library.parquet`.
+    A library is reused for scenarios on the same DEM. The old shared
+    `fldpln_library.parquet` is not reused under the default naming scheme;
+    the next run builds the missing libraries for each DEM. With
+    `short_file_names`, each DEM still needs its own folders.
 * `FloodMap`: the flood maps.
 * `FIST`: the FIST inputs, and the `Seed` file of the headwater streams'
     upstream ends.

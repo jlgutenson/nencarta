@@ -12,8 +12,8 @@ Structure Inventory.
 ## Highlights
 
 * Run it from the GUI, a JSON file, the command line or Python.
-* Map GEOGLOWS or National Water Model forecasts, return period flows or your
-  own flows.
+* Map GEOGLOWS or National Water Model forecasts, historical reanalysis,
+  return period flows or your own flows.
 * Estimate channel bathymetry, or map on the DEM as it is.
 * Move a stream network onto the DEM's flow paths, so the streams follow the
   DEM.

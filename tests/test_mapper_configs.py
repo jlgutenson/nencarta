@@ -9,6 +9,82 @@ from nencarta.tasks.configs import define_mapper_configs
 from nencarta.workspace import Workspace
 
 
+@pytest.mark.parametrize("mode", ["forecast", "reanalysis", "user", "return_period"])
+def test_each_dem_builds_and_maps_its_own_fldpln_library(workspace_tmp, monkeypatch, mode):
+    """A cached library for the western tile cannot be reused for its eastern neighbour."""
+    import json
+
+    import curve2flood
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from osgeo import gdal, osr
+
+    from curve2flood.config import Config
+    from curve2flood.core import run_grid
+    from nencarta.tasks.run_models import run_fldpln_library
+
+    flows = workspace_tmp / "flows.csv"
+    flows.write_text("rivid,flow\n1,10\n")
+    settings = NencartaConfig({
+        "name": "example", "dem_dir": str(workspace_tmp), "flowline": str(workspace_tmp / "streams.gpkg"),
+        "output_dir": str(workspace_tmp / "out"), "mapper": "Curve2Flood-FLDPLNpy",
+        "streamflow_source": "GEOGLOWS_V2", "floodmap_mode": mode, "reanalysis_date": "20240220",
+        "forensic_forecast_date": "20240220", "return_periods": [2], "user_flow_files": [str(flows)],
+        "disable_bathymetry": True, "clean_dem": False, "burn_streams": False,
+    })
+    srs = osr.SpatialReference()
+    srs.ImportFromEPSG(4326)
+    members = [Workspace(settings, workspace_tmp / f"S01W{west:03d}.tif") for west in (80, 79)]
+    transforms = [(-west - 0.1, 1 / 3600, 0.0, 0.1, 0.0, -1 / 3600) for west in (80, 79)]
+    for member, transform in zip(members, transforms):
+        for path in (member.assigned_dem, member.flowdir):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            ds = gdal.GetDriverByName("GTiff").Create(str(path), 4, 4, 1, gdal.GDT_Byte)
+            ds.SetGeoTransform(transform)
+            ds.SetProjection(srs.ExportToWkt())
+            ds = None
+        for path in (member.model_StrmShp, member.stream_info_file, member.VDT_File_Bathy):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+
+    def save_library(dem, library):
+        ds = gdal.Open(str(dem))
+        metadata = {"version": 1, "nrows": ds.RasterYSize, "ncols": ds.RasterXSize,
+                    "geotransform": ds.GetGeoTransform(), "crs": ds.GetProjection()}
+        ds = None
+        table = pa.table({"FSP": [0], "FPP": [1], "DTF": [0.25]})
+        table = table.replace_schema_metadata({b"curve2flood:fldpln_library": json.dumps(metadata).encode()})
+        library.parent.mkdir(parents=True, exist_ok=True)
+        pq.write_table(table, library)
+
+    # Existing runs can leave the old, shared library behind. It must not skip
+    # construction of either tile's new library when overwrite is False.
+    legacy = members[0].FLDPLN_Folder / "fldpln_library.parquet"
+    save_library(members[0].assigned_dem, legacy)
+    builds = []
+
+    def build(**kwargs):
+        builds.append(kwargs)
+        save_library(kwargs["dem"], kwargs["library_file"])
+
+    monkeypatch.setattr(curve2flood, "build_fldpln_library", build)
+    for member in members:
+        run_fldpln_library(None, member)
+
+    assert len(builds) == 2
+    assert builds[0]["library_file"] != builds[1]["library_file"]
+    for member, transform, built in zip(members, transforms, builds):
+        assert member.fldpln_library.name == f"{member.FileName}_fldpln_library.parquet"
+        mapper = Config.from_file(define_mapper_configs(member, flows))
+        assert Path(mapper.fldpln_library) == built["library_file"]
+        assert Path(mapper.flow_direction_file) == built["flow_direction_file"]
+        # Exercise the exact grid check from the reported exception.
+        assert run_grid(mapper).geotransform == transform
+        run_fldpln_library(None, member)
+    assert len(builds) == 2  # Each tile can reuse its own library on later runs.
+    assert legacy.is_file()
+
+
 @pytest.mark.parametrize("args", [{}, {"solver": "exact", "max_cells_per_segment": 1000, "spill_decay": 0.005}],
                          ids=["defaults", "set"])
 def test_the_fldpln_library_is_built_with_fldpln_library_args(workspace_tmp, monkeypatch, args):

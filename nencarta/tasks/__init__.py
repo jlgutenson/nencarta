@@ -14,6 +14,7 @@ from .filter_streams_without_reanalysis import filter_streams_without_reanalysis
 from .flow_files import (
     assign_user_flow_files,
     make_flow_file_from_forecast,
+    make_flow_file_from_reanalysis,
     make_return_period_flow_file,
     remove_old_forecast_files,
     split_flow_events,
@@ -51,6 +52,7 @@ __all__ = [
     "make_depth_mask",
     "make_flood_flow_file_from_base_max_file",
     "make_flow_file_from_forecast",
+    "make_flow_file_from_reanalysis",
     "make_land_cover",
     "make_outlet_wse_file",
     "make_reanalysis_file",

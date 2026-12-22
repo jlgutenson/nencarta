@@ -49,6 +49,25 @@ def test_every_config_key_has_a_field(window):
     assert keys == set(CONFIG_OPTIONS)
 
 
+def test_reanalysis_fields_follow_the_mode_and_source(window, workspace_tmp):
+    fill_required(window, workspace_tmp)
+    assert {"reanalysis_date", "reanalysis_hour"} <= window.hidden
+    set_combo(window, "streamflow_source", "GEOGLOWS V2")
+    set_combo(window, "floodmap_mode", "Reanalysis")
+    assert "reanalysis_date" not in window.hidden and "reanalysis_hour" in window.hidden
+    assert {"forensic_forecast_date", "forensic_forecast_hour"} <= window.hidden
+    window.input_fields["reanalysis_date"].setText("20200115")
+    params = window._get_params()
+    assert params["floodmap_mode"] == "reanalysis"
+    assert params["reanalysis_date"] == "20200115"
+    window._validate_params(params)
+    set_combo(window, "streamflow_source", "NWM Long Range")
+    assert "reanalysis_hour" not in window.hidden
+    set_combo(window, "reanalysis_hour", "07")
+    window.input_fields["nwm_api_key"].setText("test-key")
+    window._validate_params(window._get_params())
+
+
 def test_a_fresh_form_sends_the_defaults(window, workspace_tmp, caplog):
     window.input_fields["output_dir"].line_edit.setText(str(workspace_tmp / "out"))
     window.input_fields["dem"].line_edit.setText(str(workspace_tmp / "dem.tif"))

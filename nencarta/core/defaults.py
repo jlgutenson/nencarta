@@ -208,8 +208,12 @@ CONFIG_SECTIONS = {
         "nwm_api_key": ConfigOption(None, "text", "NWM API key. Required for NWM sources unless reanalysis_file is "
                                                   "supplied. Without a key, forecasts use the public NWM archive."),
         "floodmap_mode": ConfigOption(FloodMapMode.FORECAST.value, "text", "Which flows to map: a forecast, "
-                                                                           "user_flow_files, or return_periods.",
+                                                                           "reanalysis, user_flow_files, or return_periods.",
                                       tuple(mode.value for mode in FloodMapMode)),
+        "reanalysis_date": ConfigOption(None, "text", "Date to map in reanalysis mode (YYYYMMDD, UTC). Required. "
+                                                     "GEOGLOWS V2 uses daily flows; NWM uses hourly flows."),
+        "reanalysis_hour": ConfigOption(None, "text", "Hour to map in reanalysis mode (00-23, UTC). Required for "
+                                                     "NWM; omit for GEOGLOWS V2 daily flows."),
         "user_flow_files": ConfigOption([], "path_list", "CSV flow files to map in user mode: reach ID in the first "
                                                          "column, flows (m3/s) in the others."),
         "return_periods": ConfigOption([], "float_list", "Return periods to map in return_period mode: any of 2, 5, "

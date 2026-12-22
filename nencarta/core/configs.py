@@ -117,6 +117,34 @@ class NencartaConfig:
             raise ValueError(f"Watershed '{self.watershed_name}' requires 'nwm_api_key' (or the NWM_API_KEY "
                              "environment variable) when 'streamflow_source' is NWM and no 'reanalysis_file' is supplied.")
 
+    def validate_reanalysis(self):
+        """Require an explicit retrospective time and a source with a supported reader."""
+        self.reanalysis_date = None
+        self.reanalysis_hour = None
+        if self.floodmap_mode != FloodMapMode.REANALYSIS or self.representative_cross_section_creation:
+            return
+
+        if self.streamflow_source != StreamflowSource.GEOGLOWS_V2 and not self.streamflow_source.is_nwm():
+            raise ValueError("Reanalysis mode supports GEOGLOWS_V2 (or GEOGLOWS) and NWM sources. "
+                             "Select the source matching the supplied stream network IDs.")
+        date = self.get("reanalysis_date")
+        try:
+            if not isinstance(date, str) or len(date) != 8 or not date.isdigit():
+                raise ValueError
+            datetime.strptime(date, "%Y%m%d")
+        except ValueError:
+            raise ValueError("Reanalysis mode requires 'reanalysis_date' as a valid YYYYMMDD date (UTC).") from None
+        self.reanalysis_date = date
+
+        hour = self.get("reanalysis_hour")
+        if self.streamflow_source.is_nwm():
+            text = str(hour).strip()
+            if not text.isdigit() or len(text) > 2 or int(text) not in range(24):
+                raise ValueError("NWM reanalysis requires 'reanalysis_hour' between 00 and 23 (UTC).")
+            self.reanalysis_hour = f"{int(text):02d}"
+        elif hour not in (None, ""):
+            raise ValueError("GEOGLOWS V2 reanalysis uses daily flows; omit 'reanalysis_hour'.")
+
     def validate_custom_source(self):
         """
         A custom source downloads nothing: it needs the stream network's ID fields, and the flow statistics from
@@ -469,6 +497,7 @@ class NencartaConfig:
         self.set_model_args()
 
         self.floodmap_mode, self.user_flow_files = self.validate_user_floodmaps()
+        self.validate_reanalysis()
         self.return_periods = self.validate_return_periods()
 
         if not self.get("make_depth_maps") and self.get('estimate_consequences'):

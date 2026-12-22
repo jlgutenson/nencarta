@@ -2,15 +2,20 @@ import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from concurrent.futures import ThreadPoolExecutor
+import numpy as np
+import xarray as xr
 import pandas as pd
 
 from nencarta import download_forecasts as ForecastFlows
 from nencarta.core.configs import NencartaConfig
-from nencarta.core.enumerations import StreamflowSource
+from nencarta.core.enumerations import FloodMapMode, StreamflowSource
 from nencarta.core.vector import Vector
 from nencarta.logger import LOG
-from nencarta.tasks.configs import FlowEvent, flood_map_paths, forecast_postfix
+from nencarta.tasks.configs import FlowEvent, flood_map_paths, forecast_postfix, reanalysis_postfix
 from nencarta.workspace import Workspace
+
+
 
 # The date, and for NWM the hour, of the forecast a flood map's name says it was made for
 _FORECAST_IN_NAME = re.compile(r"Forecast_(\d{8})(?:_([^._]+))?")
@@ -79,6 +84,151 @@ def _forecast_flow_file(workspace: Workspace, forecastdate, forecasthour) -> Pat
     return workspace.file_path(workspace.FLOW_Folder, 'forecast', 'csv', suffix=when,
                                legacy=f"{workspace.FileName}{when}_{configs.streamflow_source.file_prefix}_forecast.csv")
 
+def _normalize_rivids(rivids):
+    return pd.Index(pd.Series(rivids).dropna().astype(int).unique())
+
+def _build_target_timestamp(forecastdate, forecasthour=None):
+    timestamp_text = forecastdate
+    timestamp_format = "%Y%m%d"
+
+    if forecasthour not in (None, ""):
+        timestamp_text = f"{forecastdate}{int(forecasthour):02d}"
+        timestamp_format = "%Y%m%d%H"
+
+    return pd.Timestamp(datetime.strptime(timestamp_text, timestamp_format))
+
+def _get_dataset_time_range(ds):
+    time_values = ds["time"].values
+    return pd.Timestamp(time_values[0]), pd.Timestamp(time_values[-1])
+
+def _finalize_single_value_forecast(flow_df, id_column, value_column, column_order):
+    if flow_df.empty:
+        raise ValueError("The retrospective selection returned no rows.")
+
+    df_max = flow_df[[id_column, value_column]].dropna(subset=[value_column]).copy()
+    if df_max.empty:
+        raise ValueError("The retrospective selection returned only missing streamflow values.")
+
+    df_max = df_max.rename(columns={id_column: "rivid"})
+    df_max["rivid"] = df_max["rivid"].astype(int)
+    df_max["median"] = df_max[value_column].astype(float).round(2)
+    df_max["min"] = df_max["median"]
+    df_max["max"] = df_max["median"]
+
+    return df_max[column_order]
+
+def _read_geoglows_retrospective_flow(forecastdate, rivids):
+    """Read one day's reanalysis flows, fetching each requested storage chunk once."""
+    target_time = _build_target_timestamp(forecastdate)
+    normalized_rivids = _normalize_rivids(rivids)
+    with xr.open_zarr(
+        "s3://geoglows-v2/retrospective/daily.zarr",
+        storage_options={"anon": True},
+        # Avoid constructing a Dask graph for the entire global archive.
+        chunks=None,
+    ) as retro_ds:
+        try:
+            flow = retro_ds["Q"].sel(river_id=normalized_rivids, time=target_time)
+            river_positions = retro_ds.indexes["river_id"].get_indexer(normalized_rivids)
+            river_chunk_size = retro_ds["Q"].encoding["chunks"][
+                retro_ds["Q"].get_axis_num("river_id")
+            ]
+            chunk_ids = river_positions // river_chunk_size
+            order = np.argsort(chunk_ids, kind="stable")
+            groups = np.split(order, np.flatnonzero(np.diff(chunk_ids[order])) + 1) if len(order) else []
+            values = np.empty(len(normalized_rivids), dtype=flow.dtype)
+
+            def read_chunk(group):
+                return flow.isel(river_id=group).values
+
+            # Bound simultaneous decoding and group rivers by source chunk to
+            # avoid downloading the same decades-long chunk for several rivers.
+            if groups:
+                with ThreadPoolExecutor(max_workers=min(8, len(groups))) as executor:
+                    for group, chunk_values in zip(groups, executor.map(read_chunk, groups)):
+                        values[group] = chunk_values
+
+            flow_df = pd.DataFrame({"river_id": normalized_rivids, "Q": values})
+        except KeyError as exc:
+            start_time, end_time = _get_dataset_time_range(retro_ds)
+            raise ValueError(
+                f"GEOGLOWS retrospective data are unavailable for {target_time:%Y-%m-%d}. "
+                f"Available dates span {start_time:%Y-%m-%d} through {end_time:%Y-%m-%d}."
+            ) from exc
+
+    LOG.info("Using GEOGLOWS reanalysis daily streamflow for %s", target_time.strftime("%Y-%m-%d"))
+    return _finalize_single_value_forecast(
+        flow_df,
+        id_column="river_id",
+        value_column="Q",
+        column_order=["rivid", "median", "min", "max"],
+    )
+
+
+def _read_nwm_retrospective_flow(forecastdate, forecasthour, rivids):
+    if forecasthour in (None, ""):
+        raise ValueError("forecasthour is required for NWM retrospective streamflow.")
+
+    target_time = _build_target_timestamp(forecastdate, forecasthour)
+    normalized_rivids = _normalize_rivids(rivids)
+    retro_ds = xr.open_zarr(
+        "s3://noaa-nwm-retrospective-3-0-pds/CONUS/zarr/chrtout.zarr",
+        storage_options={"anon": True},
+        consolidated=True,
+    )
+
+    try:
+        flow_df = (
+            retro_ds[["streamflow"]]
+            .sel(feature_id=normalized_rivids, time=target_time)
+            .to_dataframe()
+            .reset_index()
+        )
+    except KeyError as exc:
+        start_time, end_time = _get_dataset_time_range(retro_ds)
+        raise ValueError(
+            f"NWM retrospective data are unavailable for {target_time:%Y-%m-%d %H:%M:%S}. "
+            f"Available times span {start_time:%Y-%m-%d %H:%M:%S} through "
+            f"{end_time:%Y-%m-%d %H:%M:%S}."
+        ) from exc
+
+    LOG.info(
+        "Using NWM reanalysis hourly streamflow for %s",
+        target_time.strftime("%Y-%m-%d %H:%M:%S"),
+    )
+    return _finalize_single_value_forecast(
+        flow_df,
+        id_column="feature_id",
+        value_column="streamflow",
+        column_order=["rivid", "min", "max", "median"],
+    )
+
+def make_flow_file_from_reanalysis(workspace: Workspace) -> list[Path]:
+    """Download the requested retrospective flows for this DEM's model streams."""
+    configs = workspace.configs
+    if configs.floodmap_mode != FloodMapMode.REANALYSIS:
+        raise ValueError("Reanalysis streamflow requires floodmap_mode='reanalysis'.")
+    label = reanalysis_postfix(configs)
+    flow_file = workspace.file_path(workspace.FLOW_Folder, "reanalysis_flow", "csv", "source", suffix=f"_{label}")
+    if flow_file.exists() and not configs.overwrite:
+        return [flow_file]
+
+    streams = Vector(workspace.model_StrmShp, not configs.parallel).to_geopandas(columns=[configs.stream_id_field])
+    rivids = _normalize_rivids(streams[configs.stream_id_field])
+    LOG.info("Reading %s reanalysis for %s and %s streams of %s.",
+             configs.streamflow_source, label, len(rivids), workspace.FileName)
+    if configs.streamflow_source == StreamflowSource.GEOGLOWS_V2:
+        flows = _read_geoglows_retrospective_flow(configs.reanalysis_date, rivids)
+    elif configs.streamflow_source.is_nwm():
+        flows = _read_nwm_retrospective_flow(configs.reanalysis_date, configs.reanalysis_hour, rivids)
+    else:
+        raise ValueError(f"Reanalysis mode does not support {configs.streamflow_source}.")
+    if flows.empty:
+        raise ValueError(f"No reanalysis streamflow values are available for the streams of {workspace.FileName}.")
+    flow_file.parent.mkdir(parents=True, exist_ok=True)
+    flows.to_csv(flow_file, index=False)
+    return [flow_file]
+
 def make_flow_file_from_forecast(workspace: Workspace) -> list[Path]:
     """
     Download the forecast flows of the domain's reaches: the forecast of forensic_forecast_date, or the newest one
@@ -133,6 +283,9 @@ def make_flow_file_from_forecast(workspace: Workspace) -> list[Path]:
                 break  # break outer
             else:
                 LOG.error('We are sorry, the forecast could not be found within the bounds of our current logic.')
+
+        if not found:
+            raise RuntimeError(f"No {configs.streamflow_source} forecast could be read within the last 13 days.")
 
     LOG.info(f'Forecast data save here: {ForecastFlowFile}')    
     return [ForecastFlowFile]

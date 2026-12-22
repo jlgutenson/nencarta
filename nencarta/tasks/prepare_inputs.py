@@ -16,6 +16,7 @@ from nencarta.tasks import (
     make_depth_mask,
     make_flood_flow_file_from_base_max_file,
     make_flow_file_from_forecast,
+    make_flow_file_from_reanalysis,
     make_land_cover,
     make_outlet_wse_file,
     make_reanalysis_file,
@@ -81,6 +82,8 @@ def prepare_inputs_for_dem(workspace: Workspace) -> ModelConfig:
         flow_files = make_flow_file_from_forecast(workspace)
         if configs.remove_old_forecast_files:
             remove_old_forecast_files(workspace)
+    elif configs.floodmap_mode == FloodMapMode.REANALYSIS:
+        flow_files = make_flow_file_from_reanalysis(workspace)
     elif configs.floodmap_mode == FloodMapMode.USER:
         flow_files = assign_user_flow_files(configs)
     elif configs.floodmap_mode == FloodMapMode.RETURN_PERIOD:
