@@ -203,7 +203,7 @@ In **Hydrography**, enter:
 | Clean the DEM: smooth its stream channels first (`clean_dem`) | **Off** |
 | Move the streams onto the DEM's flow paths (`move_stream_network_to_thalweg`) | **On** |
 | Before moving them, redraw the reaches the DEM shows are off their river (`relocate_misplaced_streams`) | **On** |
-| After moving them, delete the source and redrawn streams (`minimize_output_files`) | **On** |
+| After moving them, delete the source and redrawn streams (`minimize_output_files`) | **Off** |
 | Smallest drainage area of the flow paths to move onto (`new_strm_threshold_km2`) | `0.25` km² |
 | Burn the streams into the DEM (`burn_streams`) | **On** |
 | Find the channel the DEM shows (`use_dem_derived_channel_mask`) | **On** |
