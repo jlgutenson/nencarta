@@ -11,12 +11,13 @@ Structure Inventory.
 
 ## Test cases
 
-Both walkthroughs use the NenCarta GUI and include downloadable input data.
+These walkthroughs use the NenCarta GUI and include downloadable input data.
 Each has its own entry in the documentation navigation.
 
 | Test case | Streamflows | What you will do |
 | --- | --- | --- |
 | [CONUS: Eastern Kentucky / National Water Model](test_case_conus.md) | NWM medium-range forecast issued February 14, 2025, at 00 UTC | Map flood extent, depth, and water surface elevation, then estimate building impacts with Go-Consequences and NSI. |
+| [RFC: White River at Seymour, Indiana](test_case_rfc.md) | Current RFC gage discharge forecasts, routed using per-reach travel times | Map routed peak flows, inspect accepted gages and coverage, and refresh forecasts while reusing hydraulic inputs. |
 | [OCONUS: Esmeraldas River, Ecuador / GEOGLOWS](test_case_oconus.md) | GEOGLOWS V2 daily reanalysis for November 28 and 29, 2026 | Process six buffered FABDEM tiles with outlet exchange (`pass1`, then `pass2`), reuse the hydraulic inputs for the next day's flows, and inspect estimated flooding near Quinindé. |
 
 ## Highlights

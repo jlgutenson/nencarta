@@ -223,9 +223,23 @@ file): return period flows (`rp2` to `rp100`), flow duration curve flows
 50 m³/s). The flood maps are then made for forecast flows, return period flows
 or your own flows.
 
+* <a id="json-travel_time_field"></a>`travel_time_field` (text): Required for **RFC Replace and Route**.
+    Numeric field in the original `flowline` file containing each reach's travel duration.
+    Values must be finite and nonnegative. For NHDPlus V2, `TOTMA` is in days.
+
+* <a id="json-travel_time_field_units"></a>`travel_time_field_units` (text): Explicitly required for **RFC Replace
+    and Route**: `seconds`, `minutes`, `hours`, or `days`. Common abbreviations are accepted.
+    These are per-reach durations, not cumulative downstream path times.
+
+* <a id="json-flow_statistics_source"></a>`flow_statistics_source` (text): Required when `streamflow_source`
+    is `RFC Replace and Route`: select `NWM`, `GEOGLOWS_V2`, or `GEOGLOWS_V3` for ARC's base/high-flow statistics.
+    The selection must match the IDs of the input network. This is independent of the RFC forecast flows.
+    Existing `reanalysis_file`, return-period/FDC overrides, and NWM API-key rules still apply.
+    Other streamflow sources continue to supply their own statistics as before.
+
 * <a id="json-streamflow_source"></a>`streamflow_source` (text, default `GEOGLOWS_V3`): Where the flows come
     from: `GEOGLOWS_V3`, `GEOGLOWS_V2`, `NWM_short_range`, `NWM_medium_range`,
-    `NWM_long_range` or `CUSTOM`. GEOGLOWS V3, the River Forecast System v3,
+    `NWM_long_range`, `RFC Replace and Route` (also `rfc_replace_and_route`), or `CUSTOM`. GEOGLOWS V3, the River Forecast System v3,
     takes the flow statistics from the return periods and flow duration
     curves it publishes (`s3://river-forecast-system-v3/retrospective/`) for
     the reaches of its stream network (`riverId`, `nextRiverId`); it has no
@@ -237,6 +251,36 @@ or your own flows.
     (with `fdc_file` for `p_exceed` flows). Its flood maps are made from
     `user_flow_files` or `return_periods`; there are no forecasts.
 
+    **RFC Replace and Route** requires `floodmap_mode: forecast`, one original `flowline` file, explicit
+    `stream_id_field`, `downstream_id_field`, `travel_time_field`, `travel_time_field_units`, and
+    `flow_statistics_source`. Multiple `source_flowlines` are unsupported. Gage discovery uses a WGS84
+    rectangular bounding polygon enclosing the complete original `flowline` network. DEM extents and NoData
+    cells do not restrict gage discovery; both DEM-tile and source-DEM/bounding-box configurations are supported.
+    Routing reads the full original network, not the network filtered or moved during preparation.
+    Current NOAA RFC discharge forecasts are matched automatically by spatially checked COMID or nearest line.
+    There is no historical/observed fallback, gage-crosswalk input, background flow, or interpolation.
+
+    Routing retains the standalone cumulative-delay formulation: each reach inherits its controlling gages
+    and adds its own travel duration; the latest arrived original gage values are summed at confluences.
+    A downstream gage replaces upstream controls. Fixed settings are a 120-hour window starting at the next
+    hourly UTC timestep, 60-minute output steps, a 1,000 m snap limit, a 72-hour maximum forecast issue age,
+    and a 12-hour maximum source gap. Missing time support stays unavailable. Peaks use available samples;
+    reaches without routed samples are omitted. These settings are not additional configuration inputs.
+
+    RFC fetching and routing run once per watershed in the parent process, before any DEM's preparation,
+    land cover, stream geometry, or ARC statistics. All DEMs, including parallel workers, reference the same
+    resulting flow file; they never reacquire RFC products. A new run fetches current products again.
+    Representative-only cross-section jobs skip scenario forecasts. Failure skips that watershed's DEMs
+    and reports an unsuccessful run; other watersheds can continue.
+    The RFC function writes exactly two shared files in `output_dir/name/FLOW`: a peak-flow CSV
+    (`COMID,Q_cms`, in cubic meters per second) and a used-gage GeoPackage
+    (`forecast_gages`, layer `gages`, WGS84). It creates no response cache, JSON report, hydrograph,
+    timestep, coverage, or travel-time files. Normal ARC preparation may still create its existing flow-statistics
+    and bathymetry inputs in `FLOW`. RFC filenames and map labels include the UTC run-window date/hour;
+    shared RFC filenames use the watershed name rather than a DEM name. `file_names` and `short_file_names`
+    apply; these two shared files always use the watershed `FLOW` directory, independently of per-DEM
+    `folder_paths` overrides. No usable forecast produces an error rather than a substituted flow.
+
 * <a id="json-nwm_api_key"></a>`nwm_api_key` (text): Key for the NWM API, required for NWM sources unless
     `reanalysis_file` is supplied. With a supplied flow statistics file, the key may be omitted;
     forecasts then use the public NWM Google Storage archive. An unavailable forecast
@@ -244,6 +288,9 @@ or your own flows.
     The key can also be set in the
     `NWM_API_KEY` environment variable. To get one, see
     [these instructions](https://docs.ciroh.org/docuhub-staging/docs/products/data-management/bigquery-api/).
+
+    This requirement also applies when RFC Replace and Route uses `flow_statistics_source: NWM`;
+    the RFC forecast endpoint itself needs no key.
 
 * <a id="json-floodmap_mode"></a>`floodmap_mode` (text, default `forecast`): Which flows to map:
     `forecast` (a forecast), `reanalysis` (retrospective flows at an explicit time),

@@ -51,12 +51,15 @@ class StreamflowSource(NencartaEnum):
     NWM_SHORT_RANGE = 'nwm_short_range'
     NWM_MEDIUM_RANGE = 'nwm_medium_range'
     NWM_LONG_RANGE = 'nwm_long_range'
+    RFC_REPLACE_AND_ROUTE = 'rfc_replace_and_route'
     CUSTOM = 'custom'
 
     @classmethod
     def _missing_(cls, value):
         if isinstance(value, str) and value.lower() == 'geoglows':
             return cls.GEOGLOWS_V2
+        if isinstance(value, str) and value.lower() == 'rfc replace and route':
+            return cls.RFC_REPLACE_AND_ROUTE
         return None
 
     def is_geoglows(self) -> bool:
@@ -74,12 +77,49 @@ class StreamflowSource(NencartaEnum):
         """What output file names start with: GEOGLOWS V2's are 'GEOGLOWS_', as they were before V3."""
         if self == self.GEOGLOWS_V2:
             return 'GEOGLOWS'
+        if self == self.RFC_REPLACE_AND_ROUTE:
+            return 'RFC_RnR'
         return str(self)
 
     def __str__(self):
+        if self == self.RFC_REPLACE_AND_ROUTE:
+            return 'RFC Replace and Route'
         if self.is_nwm():
             return self.value[:3].upper() + self.value[3:]
         return self.value.upper()
+
+class FlowStatisticsSource(NencartaEnum):
+    """Statistics used by ARC when RFC forecasts supply the flood-map flows."""
+    GEOGLOWS_V3 = 'geoglows_v3'
+    GEOGLOWS_V2 = 'geoglows_v2'
+    NWM = 'nwm'
+
+    @classmethod
+    def _missing_(cls, value):
+        if isinstance(value, str) and value.lower() == 'geoglows':
+            return cls.GEOGLOWS_V2
+        return None
+
+    def is_geoglows(self):
+        return self in {self.GEOGLOWS_V2, self.GEOGLOWS_V3}
+
+    def is_nwm(self):
+        return self == self.NWM
+
+
+class TravelTimeUnit(NencartaEnum):
+    SECONDS = 'seconds'
+    MINUTES = 'minutes'
+    HOURS = 'hours'
+    DAYS = 'days'
+
+    @classmethod
+    def _missing_(cls, value):
+        aliases = {'s': cls.SECONDS, 'sec': cls.SECONDS, 'secs': cls.SECONDS, 'second': cls.SECONDS,
+                   'min': cls.MINUTES, 'mins': cls.MINUTES, 'minute': cls.MINUTES,
+                   'h': cls.HOURS, 'hr': cls.HOURS, 'hrs': cls.HOURS, 'hour': cls.HOURS,
+                   'd': cls.DAYS, 'day': cls.DAYS}
+        return aliases.get(value.lower().strip()) if isinstance(value, str) else None
 
 class Mapper(NencartaEnum):
     """The flood mappers. Unlike the other enums, their names are case sensitive; None or '' is Kernel Weighted."""

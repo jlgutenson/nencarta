@@ -6,6 +6,7 @@ from pathlib import Path
 
 from nencarta.core.configs import NencartaConfig
 from nencarta.core.defaults import CONFIG_OPTIONS, CONFIG_SECTIONS
+from nencarta.core.enumerations import StreamflowSource
 from nencarta.download_forecasts import (
     Download_USGS_DEM_Data_Using_WarningFlag_Data,
 )
@@ -13,6 +14,7 @@ from nencarta.download_forecasts import (
 # local imports
 from nencarta.logger import LOG
 from nencarta.pipeline import build_pipeline
+from nencarta.tasks.flow_files import make_flow_file_from_rfc_replace_and_route
 from nencarta.workspace import Workspace, check_workspaces_do_not_share_folders
 
 
@@ -158,6 +160,35 @@ def run_pipeline(workspaces: list[Workspace], executor=None) -> bool:
     passes = {workspace.configs.outlet_exchange for workspace in workspaces}
     if len(passes) > 1:
         raise ValueError(f"The watersheds run together must share outlet_exchange, not {sorted(passes)}.")
+
+    # All tiles constructed by _setup_workspace share their watershed config.
+    # Fetch and route once in the parent process, before any DEM task or worker
+    # starts. Send only the shared output paths to workers, never an API client.
+    watersheds = {}
+    for workspace in workspaces:
+        watersheds.setdefault(id(workspace.configs), []).append(workspace)
+    ready_workspaces, rfc_failed = [], False
+    for tiles in watersheds.values():
+        configs = tiles[0].configs
+        if (configs.streamflow_source == StreamflowSource.RFC_REPLACE_AND_ROUTE
+                and not configs.representative_cross_section_creation):
+            # Clear previous in-memory paths too: a new invocation always gets
+            # fresh products even when the same Workspace objects are reused.
+            for tile in tiles:
+                tile.rfc_flow_files = None
+            try:
+                flow_files = make_flow_file_from_rfc_replace_and_route(configs)
+            except Exception:
+                LOG.exception("RFC acquisition/routing failed for watershed '%s'; skipping its DEMs.",
+                              configs.watershed_name)
+                rfc_failed = True
+                continue
+            for tile in tiles:
+                tile.rfc_flow_files = list(flow_files)
+        ready_workspaces.extend(tiles)
+    if not ready_workspaces:
+        return not rfc_failed
+    workspaces = ready_workspaces
     
     pipeline = build_pipeline(profile, passes.pop())
     should_shutdown_executor = False
@@ -195,7 +226,7 @@ def run_pipeline(workspaces: list[Workspace], executor=None) -> bool:
             _print_unencodable(pipeline.error_snapshot)
 
     LOG.info("Finished processing")
-    return not pipeline.error_snapshot
+    return not rfc_failed and not pipeline.error_snapshot
 
 
 def _apply_run_overrides(watersheds, parallel=None, num_workers=None):

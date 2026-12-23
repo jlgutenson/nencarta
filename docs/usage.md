@@ -91,10 +91,14 @@ around a path are dropped. **Validate** checks the settings, **Preview JSON**
 shows them as a watershed dictionary, and **Start Simulation** runs them and
 shows the log. The GUI remembers its fields between sessions.
 
-For complete GUI examples, follow either test case:
+For complete GUI examples, follow one of the test cases:
 
 * [CONUS: Eastern Kentucky / National Water Model](test_case_conus.md) maps
     a forecast and estimates U.S. building impacts.
+* [RFC: White River at Seymour, Indiana](test_case_rfc.md) acquires current
+    RFC gage forecasts once per watershed, routes their discharge using
+    reach travel times, and maps the resulting peaks. It explains source
+    coverage, forecast limitations, and updating flows with `overwrite: false`.
 * [OCONUS: Esmeraldas River, Ecuador / GEOGLOWS](test_case_oconus.md) maps
     daily reanalysis across six buffered DEM tiles. It shows where to enable
     outlet exchange on **ARC → Advanced**, how to run `pass1` for all tiles

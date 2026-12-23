@@ -150,15 +150,19 @@ CONFIG_SECTIONS = {
     "Streams": {
         "stream_length_field": ConfigOption(None, "text", "Existing stream attribute of full reach lengths in meters, "
                                            "passed to ARC as Stream_Length_m for representative coefficients."),
+        "travel_time_field": ConfigOption(None, "text", "Original network's numeric travel duration per reach; "
+                                          "required for RFC Replace and Route."),
+        "travel_time_field_units": ConfigOption(None, "text", "Units of travel_time_field; explicitly required for "
+                                                "RFC Replace and Route: seconds, minutes, hours or days."),
         "flowline": ConfigOption(None, "path", "Stream network file (shapefile, GeoPackage, GeoParquet, ...)."),
         "source_flowlines": ConfigOption([], "path_list", "Stream network files to take the domain's streams from. "
                                                           "Only those overlapping the DEM are read."),
         "stream_id_field": ConfigOption(None, "text", "Stream attribute with each reach's ID. Default: riverId for "
                                                       "GEOGLOWS V3, LINKNO for GEOGLOWS V2, COMID for NWM; required "
-                                                      "for CUSTOM."),
+                                                      "for CUSTOM and RFC Replace and Route."),
         "downstream_id_field": ConfigOption(None, "text", "Stream attribute with the ID of the reach downstream. "
                                                           "Default: nextRiverId for GEOGLOWS V3, DSLINKNO for GEOGLOWS "
-                                                          "V2, TOCOMID for NWM; required for CUSTOM."),
+                                                          "V2, TOCOMID for NWM; required for CUSTOM and RFC Replace and Route."),
         "StrmOrder_Field": ConfigOption(None, "text", "Stream attribute with each reach's stream order."),
         "StrmOrder_Lower": ConfigOption(None, "int", "Map only reaches of at least this stream order. Moved streams "
                                                      "are all burned and moved first, and the others dropped after."),
@@ -201,10 +205,14 @@ CONFIG_SECTIONS = {
                                                                                      "GEOGLOWS V3 (return periods "
                                                                                      "only), GEOGLOWS V2 (GEOGLOWS "
                                                                                      "also means V2), an NWM "
-                                                                                     "forecast, or CUSTOM: only your "
+                                                                                     "forecast, RFC Replace and Route, or CUSTOM: only your "
                                                                                      "files, with the ID fields "
                                                                                      "given.",
                                           tuple(str(source) for source in StreamflowSource)),
+        "flow_statistics_source": ConfigOption(None, "text", "ARC flow-statistics source, explicitly required with "
+                                                "RFC Replace and Route: NWM, GEOGLOWS_V2 or GEOGLOWS_V3. "
+                                                "The existing reanalysis_file can override its data.",
+                                                ("NWM", "GEOGLOWS_V2", "GEOGLOWS_V3")),
         "nwm_api_key": ConfigOption(None, "text", "NWM API key. Required for NWM sources unless reanalysis_file is "
                                                   "supplied. Without a key, forecasts use the public NWM archive."),
         "floodmap_mode": ConfigOption(FloodMapMode.FORECAST.value, "text", "Which flows to map: a forecast, "

@@ -13,7 +13,7 @@ from nencarta.core.defaults import (
     MOVED_KEYS,
     VALID_RETURN_PERIODS,
 )
-from nencarta.core.enumerations import FloodMapMode, Mapper, StreamflowSource
+from nencarta.core.enumerations import FloodMapMode, FlowStatisticsSource, Mapper, StreamflowSource, TravelTimeUnit
 from nencarta.core.model_args import (
     check_arc_args,
     check_curve2flood_args,
@@ -112,10 +112,45 @@ class NencartaConfig:
 
     def validate_nwm_api_key(self):
         """Require an NWM API key unless flow statistics are supplied locally."""
-        if (not self.representative_cross_section_creation and self.streamflow_source.is_nwm()
+        if (not self.representative_cross_section_creation and self.statistics_source.is_nwm()
                 and not self.reanalysis_file and not self.nwm_api_key):
             raise ValueError(f"Watershed '{self.watershed_name}' requires 'nwm_api_key' (or the NWM_API_KEY "
-                             "environment variable) when 'streamflow_source' is NWM and no 'reanalysis_file' is supplied.")
+                             "environment variable) for NWM flow statistics when no 'reanalysis_file' is supplied.")
+
+    @property
+    def statistics_source(self):
+        """Keep ARC's statistics source separate from RFC scenario forecasts."""
+        if self.streamflow_source == StreamflowSource.RFC_REPLACE_AND_ROUTE:
+            return self.flow_statistics_source
+        return self.streamflow_source
+
+    def validate_rfc_source(self):
+        """RFC uses explicit fields and one original network for the watershed."""
+        if self.streamflow_source != StreamflowSource.RFC_REPLACE_AND_ROUTE:
+            return
+        name = f"Watershed '{self.watershed_name}': RFC Replace and Route"
+        for key in ('stream_id_field', 'downstream_id_field', 'travel_time_field'):
+            value = getattr(self, key)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} requires '{key}'.")
+            setattr(self, key, value.strip())
+        units = self.travel_time_field_units
+        if not isinstance(units, str) or not units.strip():
+            raise ValueError(f"{name} requires explicit 'travel_time_field_units'.")
+        try:
+            self.travel_time_field_units = TravelTimeUnit.from_string(units.strip()).value
+        except ValueError as error:
+            raise ValueError(f"{name}: invalid travel_time_field_units; use seconds, minutes, hours or days.") from error
+        statistics = self.get('flow_statistics_source')
+        if not isinstance(statistics, str) or not statistics.strip():
+            raise ValueError(f"{name} requires 'flow_statistics_source': NWM, GEOGLOWS_V2 or GEOGLOWS_V3.")
+        self.flow_statistics_source = FlowStatisticsSource.from_string(statistics.strip())
+        if not self.get_path('flowline') or self.get('source_flowlines'):
+            raise ValueError(f"{name} requires one original 'flowline' file; 'source_flowlines' is unsupported.")
+        if FloodMapMode.from_string(self.get('floodmap_mode')) != FloodMapMode.FORECAST:
+            raise ValueError(f"{name} requires floodmap_mode='forecast'.")
+        if self.forensic_forecast_date or self.forensic_forecast_hour:
+            raise ValueError(f"{name} only supports current API forecasts; omit forensic_forecast_date/hour.")
 
     def validate_reanalysis(self):
         """Require an explicit retrospective time and a source with a supported reader."""
@@ -473,7 +508,8 @@ class NencartaConfig:
 
         self.streamflow_source: StreamflowSource = StreamflowSource.from_string(self.get("streamflow_source"))
         source_id_fields = STREAM_ID_FIELDS["NWM" if self.streamflow_source.is_nwm() else
-                                            "CUSTOM" if self.streamflow_source == StreamflowSource.CUSTOM else
+                                            "CUSTOM" if self.streamflow_source in {StreamflowSource.CUSTOM,
+                                                                                 StreamflowSource.RFC_REPLACE_AND_ROUTE} else
                                             "GEOGLOWS_V3" if self.streamflow_source == StreamflowSource.GEOGLOWS_V3 else
                                             "GEOGLOWS"]
         self.stream_id_field: str = self.get("stream_id_field") or source_id_fields[0]
@@ -481,6 +517,10 @@ class NencartaConfig:
         self.forensic_forecast_date: str | None = self.validate_forecast_date()
         self.forensic_forecast_hour: str | None = self.validate_forecast_hour()
         self.validate_forecast_hours()
+        self.travel_time_field: str | None = self.get('travel_time_field')
+        self.travel_time_field_units: str | None = self.get('travel_time_field_units')
+        self.flow_statistics_source: FlowStatisticsSource | None = None
+        self.validate_rfc_source()
 
         self.reanalysis_file: str = self.get_path("reanalysis_file")
         self.nwm_api_key: str = self.get("nwm_api_key") or os.getenv("NWM_API_KEY")

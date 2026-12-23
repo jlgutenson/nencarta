@@ -263,7 +263,7 @@ def _get_geoglows_rp(river_ids: np.ndarray, configs: NencartaConfig) -> pd.DataF
     GEOGLOWS V3's return periods (its published ones, or a return_period_file that has them, like a copy),
     GEOGLOWS_V3_RETURN_PERIOD_VARIABLES are read, unless return_period_variables says otherwise.
     """
-    v3 = configs.streamflow_source == StreamflowSource.GEOGLOWS_V3
+    v3 = configs.statistics_source.value == StreamflowSource.GEOGLOWS_V3.value
     rp_url, fdc_url = ((GEOGLOWS_V3_RETURN_PERIODS_URL, GEOGLOWS_V3_FDC_URL) if v3 else
                        (GEOGLOWS_RETURN_PERIODS_URL, GEOGLOWS_FDC_URL))
     fdc_source = (configs.fdc_file or fdc_url) if configs.include_fdc else None
@@ -411,11 +411,12 @@ def make_reanalysis_file(workspace: Workspace) -> Path:
         LOG.error("No stream segments remain after filtering; cannot generate base/max flow file.")
         raise NoStreamsFoundException("After applying stream filters, no stream segments remain. Please adjust your stream filters or check your input stream geometry.")
 
-    if configs.streamflow_source.is_geoglows():
+    statistics_source = configs.statistics_source
+    if statistics_source.is_geoglows():
         final_df = _get_geoglows_rp(river_ids, configs)
-    elif configs.streamflow_source == StreamflowSource.CUSTOM:
+    elif statistics_source == StreamflowSource.CUSTOM:
         final_df = _get_custom_rp(river_ids, configs)
-    elif configs.streamflow_source.is_nwm():
+    elif statistics_source.is_nwm():
         if configs.return_period_file or configs.fdc_file:
             LOG.warning("'return_period_file' and 'fdc_file' are only used with GEOGLOWS; NWM return periods come from the NWM API.")
         nwm_api_key = configs.nwm_api_key or os.getenv("NWM_API_KEY")
@@ -423,7 +424,7 @@ def make_reanalysis_file(workspace: Workspace) -> Path:
             raise ValueError("NWM_API_KEY environment variable must be set for NWM flow retrieval.")
         final_df = _get_nwm_rp(river_ids, nwm_api_key)
     else:
-        raise ValueError(f"Unknown streamflow_source {configs.streamflow_source}.")
+        raise ValueError(f"Unknown flow statistics source {statistics_source}.")
 
     # break the code if the dataframe is empty or if the streamflow is all 0
     if final_df.empty or final_df[configs.specified_highflow_field].values.mean() <= 0:

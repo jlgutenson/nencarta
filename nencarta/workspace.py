@@ -14,7 +14,7 @@ FILE_BLURBS = (
     'flowdir',
     'StrmShp', 'StrmShp_relocated', 'STRM_Raster_Clean', 'matched', 'lakes', 'stream_info', 'fldpln_library',
     'LAND_Raster', 'AR_Manning_n_MED',
-    'Reanalysis', 'reanalysis_flow', '2yr_flow_initial', 'rp', 'forecast', 'Flow_COMID_Q',
+    'Reanalysis', 'reanalysis_flow', '2yr_flow_initial', 'rp', 'forecast', 'forecast_gages', 'Flow_COMID_Q',
     'ARC_Input_Bathy', 'ARC_Input_InitialFlood', 'ARC_Input_FloodForecast', 'ARC_Input',
     'VDT_Database_Initial', 'VDT_Database_Bathy', 'AP_Database_Bathy', 'CurveFile_Initial',
     'CurveFile_Bathy', 'XS', 'Representative_XS',
@@ -48,6 +48,8 @@ class Workspace:
 
     def __init__(self, configs: NencartaConfig, dem: Path | None = None):
         self.configs = configs
+        # Assigned once by the watershed preflight and serialized to DEM workers.
+        self.rfc_flow_files: list[Path] | None = None
         self.watershed: str = configs.watershed_name
         self.output_dir = Path(configs.output_dir) / self.watershed
         self.mapper: Mapper = configs.mapper

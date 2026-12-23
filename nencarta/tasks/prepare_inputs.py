@@ -39,6 +39,8 @@ def prepare_inputs_for_dem(workspace: Workspace) -> ModelConfig:
     outlet_exchange pass2, the outlets' water from the neighbouring DEMs). Files that exist are reused unless
     overwrite. Representative-only mode skips mapper-dependent cleaning/masks
     and returns no mapper or scenario/FIST inputs. Returns the configs.
+    When using the RFC forecasts, the shared flow file is reused rather than fetched again.
+
     """
     DEM = workspace.assigned_dem
     configs = workspace.configs

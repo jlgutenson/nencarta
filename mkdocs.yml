@@ -48,6 +48,7 @@ nav:
     - Configuration: configuration.md
     - Python API: api.md
   - 'CONUS Test Case: Kentucky (NWM)': test_case_conus.md
+  - 'RFC Test Case: Indiana (White River)': test_case_rfc.md
   - 'OCONUS Test Case: Ecuador (GEOGLOWS)': test_case_oconus.md
   - Technical Details:
     - How It Works: methods.md

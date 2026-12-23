@@ -15,9 +15,10 @@ The full documentation is on our [Read the Docs page](https://nencarta.readthedo
 
 ## Test cases
 
-Both test cases use the NenCarta GUI and provide downloadable input data.
+These test cases use the NenCarta GUI and provide downloadable input data.
 
 * [Eastern Kentucky: CONUS / National Water Model](https://nencarta.readthedocs.io/en/latest/test_case_conus.html) uses NWM forecasts to map floods and estimate building impacts.
+* [White River at Seymour, Indiana: RFC Replace and Route](https://nencarta.readthedocs.io/en/latest/test_case_rfc.html) routes current RFC gage forecasts using reach travel times, maps peak discharge, and shows how to refresh forecasts while reusing hydraulic inputs.
 * [Esmeraldas River, Ecuador: OCONUS / GEOGLOWS](https://nencarta.readthedocs.io/en/latest/test_case_oconus.html) maps GEOGLOWS V2 daily reanalysis across six buffered FABDEM tiles using two-pass outlet exchange. Reuse the hydraulic inputs for the next day's flows and inspect estimated flooding near Quinindé.
 
 # Setting up NenCarta

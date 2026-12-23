@@ -7,7 +7,7 @@ import pyogrio
 import yaml
 
 from nencarta.core.configs import NencartaConfig
-from nencarta.core.enumerations import FloodMapMode, Mapper
+from nencarta.core.enumerations import FloodMapMode, Mapper, StreamflowSource
 from nencarta.core.model_args import get_arg, merge_args
 from nencarta.logger import LOG
 from nencarta.workspace import Workspace
@@ -172,8 +172,8 @@ def _has_required_arc_outputs(workspace: Workspace) -> bool:
     return all(path.exists() for path, wanted in asked_for if wanted)
 
 def forecast_postfix(configs: NencartaConfig, date: str, hour: str | None) -> str:
-    """The end of the flood map names of the forecast issued on ``date`` (and at ``hour``, for NWM)."""
-    if configs.streamflow_source.is_nwm():
+    """The forecast date label, with an hour for NWM and the current RFC run window."""
+    if configs.streamflow_source.is_nwm() or configs.streamflow_source == StreamflowSource.RFC_REPLACE_AND_ROUTE:
         return f"_{configs.streamflow_source.file_prefix}_ARC_Flood{configs.floodmap_id}Forecast_{date}_{hour}"
     
     return f"Forecast_{date}"

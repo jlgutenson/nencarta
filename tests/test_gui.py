@@ -49,6 +49,27 @@ def test_every_config_key_has_a_field(window):
     assert keys == set(CONFIG_OPTIONS)
 
 
+def test_rfc_fields_require_explicit_source_and_units(window, workspace_tmp):
+    fill_required(window, workspace_tmp)
+    set_combo(window, 'streamflow_source', 'RFC Replace and Route')
+    assert {'travel_time_field', 'travel_time_field_units', 'flow_statistics_source'}.isdisjoint(window.hidden)
+    assert 'forensic_forecast_date' in window.hidden
+    window.input_fields['stream_id_field'].setText('COMID')
+    window.input_fields['downstream_id_field'].setText('TOCOMID')
+    window.input_fields['travel_time_field'].setText('TOTMA')
+    set_combo(window, 'travel_time_field_units', 'days')
+    set_combo(window, 'flow_statistics_source', 'GEOGLOWS V2')
+    params = window._get_params()
+    assert params['streamflow_source'] == 'RFC Replace and Route'
+    assert params['flow_statistics_source'] == 'geoglows_v2'
+    assert params['travel_time_field_units'] == 'days'
+    window._validate_params(params)
+    set_combo(window, 'flow_statistics_source', 'NWM')
+    assert 'nwm_api_key' not in window.hidden
+    set_combo(window, 'streamflow_source', 'GEOGLOWS V2')
+    assert {'travel_time_field', 'travel_time_field_units', 'flow_statistics_source'} <= window.hidden
+
+
 def test_reanalysis_fields_follow_the_mode_and_source(window, workspace_tmp):
     fill_required(window, workspace_tmp)
     assert {"reanalysis_date", "reanalysis_hour"} <= window.hidden

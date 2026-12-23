@@ -59,7 +59,7 @@ from nencarta.core.defaults import (
     GEOGLOWS_V3_RETURN_PERIODS,
     VALID_RETURN_PERIODS,
 )
-from nencarta.core.enumerations import FloodMapMode, Mapper, StreamflowSource
+from nencarta.core.enumerations import FloodMapMode, FlowStatisticsSource, Mapper, StreamflowSource
 from nencarta.logger import LOG
 from nencarta.workspace import FILE_BLURBS, WORKSPACE_FOLDERS, Workspace
 
@@ -71,8 +71,11 @@ STREAMFLOW_SOURCE_LABELS = {
     "NWM Short Range": str(StreamflowSource.NWM_SHORT_RANGE),
     "NWM Medium Range": str(StreamflowSource.NWM_MEDIUM_RANGE),
     "NWM Long Range": str(StreamflowSource.NWM_LONG_RANGE),
+    "RFC Replace and Route": str(StreamflowSource.RFC_REPLACE_AND_ROUTE),
     "Custom (my own flows)": str(StreamflowSource.CUSTOM),
 }
+FLOW_STATISTICS_SOURCE_LABELS = {"": "", "NWM": "nwm", "GEOGLOWS V2": "geoglows_v2",
+                                  "GEOGLOWS V3": "geoglows_v3"}
 FLOODMAP_MODE_LABELS = {
     "Forecast": FloodMapMode.FORECAST.value,
     "Reanalysis": FloodMapMode.REANALYSIS.value,
@@ -251,6 +254,16 @@ def _floodmap_mode_label(value):
         if value in {label, mode}:
             return label
     return next(iter(FLOODMAP_MODE_LABELS))
+
+
+def _flow_statistics_label(value):
+    if value in FLOW_STATISTICS_SOURCE_LABELS:
+        return value
+    try:
+        value = FlowStatisticsSource.from_string(str(value)).value
+    except ValueError:
+        return ""
+    return next(label for label, known in FLOW_STATISTICS_SOURCE_LABELS.items() if known == value)
 
 
 # What QtLogStream sends when a line it was rewriting with carriage returns ends
@@ -1316,13 +1329,20 @@ class FloodSimulationGUI(QMainWindow):
         self._add_line(group, "stream_id_field", "Reach ID field", "")
         self._add_line(group, "downstream_id_field", "Downstream reach ID field", "")
         self._add_line(group, "stream_length_field", "Reach length field (meters)", _default("stream_length_field"))
+        self._add_line(group, "travel_time_field", "Travel time field in flowline data (required for RFC)", _default("travel_time_field"))
+        self._add_combo(group, "travel_time_field_units", "Travel time units (required for RFC)",
+                        ["", "seconds", "minutes", "hours", "days"], default="")
+        self._add_combo(group, "flow_statistics_source", "ARC statistics source (required for RFC)",
+                        FLOW_STATISTICS_SOURCE_LABELS.keys(), saved=_flow_statistics_label(
+                            settings.value("flow_statistics_source", "")))
+        self.show_when(self._is_rfc, "travel_time_field", "travel_time_field_units", "flow_statistics_source")
         self._add_checkbox(group, "streams_as_parquet", "Write the stream networks as GeoParquet",
                            _default("streams_as_parquet"))
         self._add_line(group, "exclude", "Leave out reaches", "", parser="int_list", placeholder="Reach IDs: 123, 456")
         flowline_mode = lambda: self.choices["flowline_mode"].value()
         self.show_when(lambda: flowline_mode() == "file", "flowline")
         self.show_when(lambda: flowline_mode() == "many", "source_flowlines")
-        self.show_when(self._is_nwm, "nwm_api_key")
+        self.show_when(self._statistics_is_nwm, "nwm_api_key")
 
     def _add_preprocessing_tab(self):
         tab = self._make_tab("Preprocessing")
@@ -1363,14 +1383,15 @@ class FloodSimulationGUI(QMainWindow):
         self._add_spin(group, "age_of_forecast_days", "Remove them after (days)", _default("age_of_forecast_days"), 1, 365)
         mode = self._floodmap_mode
         self.show_when(self._is_custom, "return_period_file", "return_period_variables")
-        self.show_when(lambda: not self._is_nwm(), "include_fdc", "raise_errors_if_river_ids_missing",
+        self.show_when(lambda: not self._statistics_is_nwm(), "include_fdc", "raise_errors_if_river_ids_missing",
                        "reanalysis_storage_options")
-        self.show_when(lambda: not self._is_nwm() and self._on("include_fdc"), "fdc_file", "fdc_variable")
+        self.show_when(lambda: not self._statistics_is_nwm() and self._on("include_fdc"), "fdc_file", "fdc_variable")
         self.show_when(lambda: mode() == FloodMapMode.USER.value, "user_flow_files")
         self.show_when(lambda: mode() == FloodMapMode.RETURN_PERIOD.value, "return_periods")
         self.show_when(lambda: mode() == FloodMapMode.REANALYSIS.value, "reanalysis_date")
         self.show_when(lambda: mode() == FloodMapMode.REANALYSIS.value and self._is_nwm(), "reanalysis_hour")
-        self.show_when(lambda: mode() == FloodMapMode.FORECAST.value or self._downloads_dems(), "forensic_forecast_date")
+        self.show_when(lambda: (mode() == FloodMapMode.FORECAST.value or self._downloads_dems()) and not self._is_rfc(),
+                       "forensic_forecast_date")
         self.show_when(lambda: mode() == FloodMapMode.FORECAST.value and self._is_nwm(), "forensic_forecast_hour")
         self.show_when(lambda: mode() == FloodMapMode.FORECAST.value, "remove_old_forecast_files")
         self.show_when(lambda: mode() == FloodMapMode.FORECAST.value and self._on("remove_old_forecast_files"),
@@ -1710,6 +1731,15 @@ class FloodSimulationGUI(QMainWindow):
     def _is_nwm(self):
         return self._source().upper().startswith("NWM")
 
+    def _is_rfc(self):
+        return self._source() == str(StreamflowSource.RFC_REPLACE_AND_ROUTE)
+
+    def _statistics_is_nwm(self):
+        if self._is_rfc():
+            return FLOW_STATISTICS_SOURCE_LABELS.get(
+                self.input_fields["flow_statistics_source"].currentText()) == "nwm"
+        return self._is_nwm()
+
     def _is_custom(self):
         return self._source() == str(StreamflowSource.CUSTOM)
 
@@ -1781,7 +1811,12 @@ class FloodSimulationGUI(QMainWindow):
         self.hidden = hidden
 
         self.input_fields["specify_depths_for_bathy_mask"].show_cleaner(self._on("clean_dem"))
-        if self._is_custom():
+        if self._is_rfc():
+            self.rows["flow_note"][0].setText(
+                "RFC Replace and Route uses current forecasts within the original network's bounding box, once per watershed. "
+                "Provide all ID/travel fields, travel units, and a separate ARC statistics source.")
+            placeholders = ("Required", "Required")
+        elif self._is_custom():
             self.rows["flow_note"][0].setText(
                 "A custom source downloads nothing: give a flow statistics file, or a return period flows file "
                 "(and a flow duration curve file for p_exceed flows). Map user flow files or return periods.")
@@ -1830,6 +1865,9 @@ class FloodSimulationGUI(QMainWindow):
                                                                        params["streamflow_source"])
         if params.get("floodmap_mode"):
             params["floodmap_mode"] = FLOODMAP_MODE_LABELS.get(params["floodmap_mode"], params["floodmap_mode"])
+        if params.get("flow_statistics_source"):
+            params["flow_statistics_source"] = FLOW_STATISTICS_SOURCE_LABELS.get(
+                params["flow_statistics_source"], params["flow_statistics_source"])
 
         return {key: value for key, value in params.items()
                 if not (value is None or value == "" or value == [] or value == {})}
@@ -1852,7 +1890,7 @@ class FloodSimulationGUI(QMainWindow):
         if not any(params.get(key) for key in ("flowline", "source_flowlines")):
             raise ValueError("Choose the stream network file(s).")
         representative_only = params.get("representative_cross_section_creation", False)
-        if not representative_only and self._is_nwm() and not (params.get("nwm_api_key") or os.getenv("NWM_API_KEY") or params.get("reanalysis_file")):
+        if not representative_only and self._statistics_is_nwm() and not (params.get("nwm_api_key") or os.getenv("NWM_API_KEY") or params.get("reanalysis_file")):
             raise ValueError("NWM streamflow sources need an NWM API key or a reanalysis file with return period streamflows.")
         if not representative_only and params.get("floodmap_mode") == FloodMapMode.USER.value and not params.get("user_flow_files"):
             raise ValueError("Add the user flow files to map.")
