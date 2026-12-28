@@ -288,7 +288,7 @@ CONFIG_SECTIONS = {
                                                              "averaged out to when the streams are flooded to the set "
                                                              "depths: Curve2Flood's TopWidthPlausibleLimit for those "
                                                              "floods."),
-        "area_km2_field": ConfigOption("DSContArea_km2", "text", "Stream attribute with each reach's drainage area in "
+        "area_km2_field": ConfigOption("", "text", "Stream attribute with each reach's drainage area in "
                                                                  "km2, for ARC's power laws."),
         "area_m2_field": ConfigOption("DSContArea", "text", "Stream attribute with drainage area in m2, used when "
                                                             "area_km2_field is missing."),

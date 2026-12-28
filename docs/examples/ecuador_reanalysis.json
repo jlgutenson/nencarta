@@ -31,7 +31,7 @@
       "clean_dem": false,
       "move_stream_network_to_thalweg": true,
       "relocate_misplaced_streams": true,
-      "minimize_output_files": true,
+      "minimize_output_files": false,
       "new_strm_threshold_km2": 0.25,
       "burn_streams": true,
       "use_dem_derived_channel_mask": true,

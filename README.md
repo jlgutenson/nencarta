@@ -54,6 +54,16 @@ There are four ways to run NenCarta, which all take the same settings: the GUI, 
 flood-mapping gui
 ```
 
+The **Configuration Preview** panel accepts pasted JSON. Paste one watershed's settings
+directly, or a `{"watersheds": [{...}]}` object containing exactly one watershed, then
+click **Apply JSON** to populate the form. Applying JSON replaces the form; omitted or
+`null` settings use NenCarta's defaults. The form selects the matching input modes and
+shows the relevant fields. Use **Validate** to check the configuration before running.
+
+Unapplied JSON edits stay in the panel during automatic preview refreshes. **Validate**
+and **Start Simulation** apply pending edits first; invalid JSON leaves the form unchanged.
+**Preview JSON** replaces the panel's text with the current form's settings.
+
 ## JSON file
 
 ```json

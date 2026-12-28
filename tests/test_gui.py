@@ -1,4 +1,5 @@
 """The GUI has a field for every config key, and a fresh form sends the defaults."""
+import json
 import os
 
 import pytest
@@ -47,6 +48,179 @@ def test_every_config_key_has_a_field(window):
     keys = {"name" if key == "watershed_name" else key for key in window.input_fields}
 
     assert keys == set(CONFIG_OPTIONS)
+
+
+def test_pasted_json_sets_fields_choices_and_model_arguments(window):
+    config = {
+        "name": "pasted", "output_dir": "C:/results", "dem_dir": "C:/dems",
+        "source_flowlines": ["C:/streams one.gpkg", "C:/streams two.gpkg"],
+        "streamflow_source": "GEOGLOWS_V3", "floodmap_mode": "return_period",
+        "return_periods": [1.5, 100], "exclude": [123, 456], "StrmOrder_Lower": 2,
+        "land_cover_cache": ["C:/land.tif"], "mannings_text_file": "C:/mannings.txt",
+        "clean_dem": True, "use_specified_depth_for_bathy_mask": True,
+        "specify_depths_for_bathy_mask": [0.2, 0.3],
+        "arc_args": {"degree_manip": 12.5, "coefficient_depth": 0.27, "exponent_depth": 0.21,
+                     "Valley_Sections": True, "Valley_Dir_Widths": 12, "k_decay": 4},
+        "folder_paths": {"default": "{name}/{dem}/{folder}"},
+        "file_names": {"assigned_dem": "my_dem.tif"},
+        "reanalysis_storage_options": {"anon": True, "client_kwargs": {"region_name": "us-east-1"}},
+    }
+    assert not window.preview_text.isReadOnly()
+    window.preview_text.setPlainText(json.dumps(config))
+    window.apply_json_button.click()
+    params = window._get_params()
+    for key in set(config) - {"arc_args"}:
+        assert params[key] == config[key]
+    assert params["arc_args"]["Degree_Manip"] == 12.5
+    assert params["arc_args"]["k_decay"] == 4
+    assert params["arc_args"]["coefficient_depth"] == 0.27
+    assert params["arc_args"]["Valley_Dir_Widths"] == 12
+    assert window.choices["dem_mode"].value() == "folder"
+    assert window.choices["flowline_mode"].value() == "many"
+    assert window.choices["mannings_mode"].value() == "file"
+    assert window.choices["filter_by_order"].isChecked()
+    assert window.choices["use_land_cover_cache"].isChecked()
+    assert not window._json_dirty
+
+
+def test_wrapped_json_replaces_previous_settings_with_defaults(window, workspace_tmp):
+    fill_required(window, workspace_tmp)
+    window.input_fields["quiet"].setChecked(True)
+    window.input_fields["arc_args"].add_row("k_decay", "4")
+    window.preview_text.setPlainText(json.dumps({"watersheds": [{
+        "name": "bbox", "bbox": [-91, 30, -90, 31], "source_dems": ["C:/dem.tif"],
+        "flowline": "C:/streams.gpkg", "disable_bathymetry": True,
+        "use_specified_depth_for_bathy_mask": False,
+    }]}))
+    assert window.apply_json_configuration()
+    params = window._get_params()
+    assert params["name"] == "bbox"
+    assert params["bbox"] == [-91, 30, -90, 31]
+    assert window.choices["dem_mode"].value() == "bbox"
+    assert not params["quiet"] and "output_dir" not in params
+    assert "k_decay" not in params["arc_args"]
+    assert params["disable_bathymetry"] is True
+    assert not window.input_fields["disable_bathymetry"].isChecked()
+    assert window.choices["use_specified_depth_for_bathy_mask"].value() == "water"
+
+
+def test_the_preview_round_trips_and_applied_json_is_remembered(window, workspace_tmp):
+    fill_required(window, workspace_tmp)
+    set_combo(window, "streamflow_source", "NWM Medium Range")
+    set_combo(window, "floodmap_mode", "Reanalysis")
+    window.input_fields["reanalysis_date"].setText("20261201")
+    window.input_fields["reanalysis_hour"].setCurrentText("06")
+    window.preview_configuration()
+    expected = window._get_params()
+    assert window.apply_json_configuration()
+    assert window._get_params() == expected
+    again = gui_app.FloodSimulationGUI()
+    try:
+        assert again._get_params() == expected
+    finally:
+        again.close()
+
+
+def test_stochastic_json_reveals_its_settings(window):
+    window.preview_text.setPlainText(json.dumps({
+        "curve2flood_args": {"Model_Type": "Stochastic", "Stochastic_Simulations": 50,
+                             "Stochastic_Seed": 42},
+    }))
+    assert window.apply_json_configuration()
+    assert "curve2flood_args.Stochastic_Seed" not in window.hidden
+    assert window._get_params()["curve2flood_args"]["Stochastic_Seed"] == 42
+
+
+@pytest.mark.parametrize("text, message", [
+    ('{"name":', "Expecting value"),
+    ('[]', "configuration object"),
+    ('{"watersheds": []}', "one watershed"),
+    ('{"watersheds": [{}, {}]}', "one watershed"),
+    ('{"watersheds": [3]}', "one watershed"),
+    ('{"watersheds": [{}], "other": true}', "top level"),
+    ('{"typo": true}', "Unknown configuration"),
+    ('{"quiet": "false"}', "type bool"),
+    ('{"dem": []}', "type path"),
+    ('{"return_periods": [3]}', "unsupported return periods"),
+    ('{"exclude": [null]}', "cannot contain null"),
+    ('{"bbox": [1, 2]}', "four coordinates"),
+    ('{"arc_args": []}', "type dict"),
+    ('{"arc_args": {"Degree_Manip": {}}}', "type float"),
+    ('{"arc_args": {"Gen_Dir_Dist": 1.5}}', "type int"),
+    ('{"arc_args": {"Stream_Slope_Method": "typo"}}', "unsupported value"),
+    ('{"streamflow_source": "typo"}', "Invalid value"),
+    ('{"age_of_forecast_days": 999}', "between 1 and 365"),
+    ('{"specify_depths_for_bathy_mask": [0.1, 0.2, 0.3]}', "one or two"),
+    ('{"buffer_distance": NaN}', "type float"),
+])
+def test_bad_json_preserves_the_form_and_pasted_text(window, monkeypatch, text, message):
+    before = window._get_params()
+    warnings = []
+    monkeypatch.setattr(gui_app.QMessageBox, "warning", lambda *args: warnings.append(args[-1]))
+    window.preview_text.setPlainText(text)
+    assert not window.apply_json_configuration()
+    window._refresh_previews()  # Includes any refresh already scheduled before the paste.
+    assert window.preview_text.toPlainText() == text
+    assert window._get_params() == before
+    assert message in warnings[0]
+
+
+def test_automatic_preview_refresh_preserves_json_edits(window):
+    text = '{"name": "still editing"'
+    window.preview_text.setPlainText(text)
+    window.input_fields["watershed_name"].setText("form changed")
+    window._refresh_previews()
+    assert window.preview_text.toPlainText() == text
+    window.preview_button.click()  # An explicit preview returns to the form's JSON.
+    assert json.loads(window.preview_text.toPlainText())["name"] == "form changed"
+
+
+def test_validate_applies_pending_json_before_reading_the_form(window, workspace_tmp, monkeypatch):
+    fill_required(window, workspace_tmp)
+    config = window._get_params()
+    config["name"] = "validate pasted"
+    window.preview_text.setPlainText(json.dumps(config))
+    seen = []
+    monkeypatch.setattr(window, "_validate_params", lambda params: seen.append(params) or [])
+    window.validate_button.click()
+    assert seen[0]["name"] == "validate pasted"
+
+
+def test_start_applies_pending_json_and_locks_the_editor(window, workspace_tmp, monkeypatch):
+    fill_required(window, workspace_tmp)
+    config = window._get_params()
+    config["name"] = "run pasted"
+    window.preview_text.setPlainText(json.dumps(config))
+
+    class Worker(QtCore.QObject):
+        finished_signal = QtCore.pyqtSignal()
+        error_signal = QtCore.pyqtSignal(str)
+
+        def __init__(self, params, signal):
+            super().__init__()
+            self.params = params
+
+        def start(self):
+            pass
+
+        def isRunning(self):
+            return False
+
+    monkeypatch.setattr(gui_app, "WorkerThread", Worker)
+    monkeypatch.setattr(window, "_validate_params", lambda params: [])
+    window.run_button.click()
+    assert window.worker_thread.params["name"] == "run pasted"
+    assert window.preview_text.isReadOnly() and not window.apply_json_button.isEnabled()
+    window.display_results()
+    assert not window.preview_text.isReadOnly() and window.apply_json_button.isEnabled()
+
+
+def test_invalid_draft_does_not_start_a_simulation(window, monkeypatch):
+    monkeypatch.setattr(gui_app.QMessageBox, "warning", lambda *args: None)
+    window.preview_text.setPlainText('{"broken":')
+    window.run_button.click()
+    assert window.worker_thread is None
+    assert window.run_button.isEnabled()
 
 
 def test_rfc_fields_require_explicit_source_and_units(window, workspace_tmp):

@@ -8,6 +8,7 @@ import inspect
 import io
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -60,6 +61,7 @@ from nencarta.core.defaults import (
     VALID_RETURN_PERIODS,
 )
 from nencarta.core.enumerations import FloodMapMode, FlowStatisticsSource, Mapper, StreamflowSource
+from nencarta.core.model_args import merge_args
 from nencarta.logger import LOG
 from nencarta.workspace import FILE_BLURBS, WORKSPACE_FOLDERS, Workspace
 
@@ -1009,6 +1011,8 @@ class FloodSimulationGUI(QMainWindow):
         self._saved_args = {key: {arg: value for arg, value in _saved_dict(key, ARG_DEFAULTS[key]).items()
                                   if arg not in RETIRED_ARGS} for key in ARG_FIELDS}
         self.worker_thread = None
+        self._json_dirty = False
+        self._applying_json = False
         # The runs' log comes through this, which lives as long as the window (see LogRelay)
         self.log_relay = LogRelay(self)
         self.log_relay.message.connect(self.log_message)
@@ -1045,7 +1049,7 @@ class FloodSimulationGUI(QMainWindow):
         self.validate_button = QPushButton("Validate")
         self.validate_button.clicked.connect(self.validate_configuration)
         self.preview_button = QPushButton("Preview JSON")
-        self.preview_button.clicked.connect(self.preview_configuration)
+        self.preview_button.clicked.connect(lambda: self.preview_configuration())
         self.run_button = QPushButton("Start Simulation")
         self.run_button.setObjectName("PrimaryButton")
         self.run_button.clicked.connect(self.start_simulation)
@@ -1073,11 +1077,17 @@ class FloodSimulationGUI(QMainWindow):
 
         preview_group = QGroupBox("Configuration Preview")
         preview_layout = QVBoxLayout(preview_group)
+        preview_note = QLabel("Paste JSON, then Apply JSON to update the form. Omitted settings use defaults.")
+        preview_note.setWordWrap(True)
+        preview_layout.addWidget(preview_note)
         self.preview_text = QPlainTextEdit()
-        self.preview_text.setReadOnly(True)
+        self.preview_text.textChanged.connect(self._on_json_edit)
         self.preview_text.setFont(QFont("Consolas", 9))
         self.preview_text.setMaximumHeight(230)
         preview_layout.addWidget(self.preview_text)
+        self.apply_json_button = QPushButton("Apply JSON")
+        self.apply_json_button.clicked.connect(self.apply_json_configuration)
+        preview_layout.addWidget(self.apply_json_button)
         monitor_layout.addWidget(preview_group)
 
         log_group = QGroupBox("Simulation Log")
@@ -1790,6 +1800,8 @@ class FloodSimulationGUI(QMainWindow):
                     checkbox.toggled.connect(self._on_change)
 
     def _on_change(self, *_):
+        if self._applying_json:
+            return
         self._refresh_visibility()
         self._preview_timer.start()
 
@@ -1909,6 +1921,110 @@ class FloodSimulationGUI(QMainWindow):
     # Previews
     # ------------------------------------------------------------------------------------------------------------
 
+    def _on_json_edit(self):
+        self._json_dirty = True
+
+    def _set_preview_text(self, text):
+        blocked = self.preview_text.blockSignals(True)
+        try:
+            self.preview_text.setPlainText(text)
+        finally:
+            self.preview_text.blockSignals(blocked)
+        self._json_dirty = False
+
+    def _prepare_json_configuration(self, text):
+        """Check and prepare every widget value before changing any of the form."""
+        data = json.loads(text)
+        if not isinstance(data, dict):
+            raise ValueError("Paste a configuration object or an object containing one watershed.")
+        if "watersheds" in data:
+            if set(data) != {"watersheds"}:
+                raise ValueError("Only 'watersheds' is supported at the top level of a watershed file.")
+            watersheds = data["watersheds"]
+            if not isinstance(watersheds, list) or len(watersheds) != 1 or not isinstance(watersheds[0], dict):
+                raise ValueError("The GUI edits one watershed at a time. Paste exactly one watershed.")
+            data = watersheds[0]
+        unknown = set(data) - set(CONFIG_OPTIONS)
+        if unknown:
+            raise ValueError(f"Unknown configuration settings: {', '.join(sorted(unknown))}.")
+        config = {key: data.get(key) if data.get(key) is not None else option.default
+                  for key, option in CONFIG_OPTIONS.items()}
+        for key, value in config.items():
+            _check_json_type(key, value, CONFIG_OPTIONS[key].kind)
+
+        # Translate config values into the labels shown by the GUI's selectors.
+        config["streamflow_source"] = _streamflow_label(str(StreamflowSource.from_string(
+            config["streamflow_source"])))
+        config["floodmap_mode"] = _floodmap_mode_label(FloodMapMode.from_string(config["floodmap_mode"]).value)
+        if config["flow_statistics_source"]:
+            config["flow_statistics_source"] = _flow_statistics_label(FlowStatisticsSource.from_string(
+                config["flow_statistics_source"]).value)
+        config["mapper"] = Mapper.from_string(config["mapper"]).value
+        for key in ("forensic_forecast_hour", "reanalysis_hour"):
+            if config[key] not in (None, ""):
+                config[key] = f"{int(config[key]):02d}"
+
+        operations = []
+        for key, widget in self.input_fields.items():
+            config_key = "name" if key == "watershed_name" else key
+            value = config[config_key]
+            if key in ARG_FIELDS:
+                args = merge_args(ARG_DEFAULTS[key], value)
+                # Models accept keys in any case; route their dedicated fields by canonical name.
+                names = {arg.lower(): arg for arg in ARG_FIELDS[key]}
+                args = {names.get(arg.lower(), arg): item for arg, item in args.items()}
+                value = {arg: item for arg, item in args.items() if arg not in ARG_FIELDS[key]}
+                for (owner, arg), (field, parser) in self.arg_fields.items():
+                    if owner == key:
+                        item = args[arg] if arg in args else _model_default(key, arg)
+                        operations.append((field, parser, _prepare_json_value(field, parser, item, f"{key}.{arg}")))
+                config[key] = args
+            parser = self.field_parsers[key]
+            operations.append((widget, parser, _prepare_json_value(widget, parser, value, config_key)))
+
+        choices = {
+            "dem_mode": "folder" if config["dem_dir"] else "bbox" if config["bbox"] else "file",
+            "flowline_mode": "many" if config["source_flowlines"] and not config["flowline"] else "file",
+            "filter_by_order": any(config[key] is not None for key in ("StrmOrder_Lower", "StrmOrder_Upper")),
+            "use_land_cover_cache": bool(config["land_cover_cache"]),
+            "mannings_mode": "file" if config["mannings_text_file"] else "default",
+            "depth_power_law": any(config["arc_args"].get(key) is not None
+                                   for key in ("coefficient_depth", "exponent_depth")),
+        }
+        return operations, choices
+
+    def apply_json_configuration(self):
+        """Replace the form from pasted JSON, without requiring a complete, runnable configuration."""
+        if self.worker_thread and self.worker_thread.isRunning():
+            return False
+        try:
+            operations, choices = self._prepare_json_configuration(self.preview_text.toPlainText())
+        except (ValueError, TypeError) as exc:
+            self._preview_timer.stop()
+            self.log_message(f"[ERROR] Could not apply JSON: {exc}")
+            QMessageBox.warning(self, "JSON configuration", f"Could not apply JSON:\n{exc}")
+            return False
+
+        self._preview_timer.stop()
+        self._applying_json = True
+        try:
+            for widget, parser, value in operations:
+                _set_json_value(widget, parser, value)
+            for key, value in choices.items():
+                widget = self.choices[key]
+                if isinstance(widget, ChoiceRow):
+                    widget.set_value(value)
+                else:
+                    widget.setChecked(value)
+        finally:
+            self._applying_json = False
+        self._refresh_visibility()
+        self._json_dirty = False
+        self._refresh_previews()
+        self.save_settings()
+        self.log_message("[INFO] JSON applied to the form. Use Validate to check the configuration before running.")
+        return True
+
     def _refresh_previews(self):
         self.preview_configuration(write_log=False)
         self._refresh_names_preview()
@@ -1936,21 +2052,25 @@ class FloodSimulationGUI(QMainWindow):
         self.names_preview.setPlainText("\n".join(lines))
 
     def preview_configuration(self, write_log=True):
+        if not write_log and self._json_dirty:
+            return
         try:
             params = self._get_params()
-            self.preview_text.setPlainText(json.dumps(params, indent=2, default=str))
+            self._set_preview_text(json.dumps(params, indent=2, default=str))
             if write_log:
                 self.log_message("[INFO] Configuration preview updated.")
         except Exception as exc:  # noqa: BLE001
-            self.preview_text.setPlainText(f"Could not build configuration: {exc}")
+            self._set_preview_text(f"Could not build configuration: {exc}")
             if write_log:
                 self.log_message(f"[WARNING] Could not build configuration preview: {exc}")
 
     def validate_configuration(self):
+        if self._json_dirty and not self.apply_json_configuration():
+            return
         try:
             params = self._get_params()
             warnings = self._validate_params(params)
-            self.preview_text.setPlainText(json.dumps(params, indent=2, default=str))
+            self._set_preview_text(json.dumps(params, indent=2, default=str))
             self.save_settings()
             for warning in warnings:
                 self.log_message(f"[WARNING] {warning}")
@@ -1963,19 +2083,23 @@ class FloodSimulationGUI(QMainWindow):
             QMessageBox.warning(self, "Running", "A simulation is already running.")
             return
 
+        if self._json_dirty and not self.apply_json_configuration():
+            return
         self.log_text.clear()
         self._bars, self._finished_bars, self._last_bar = {}, set(), None
         self.log_text.append("[INFO] Collecting parameters...")
         self.run_button.setEnabled(False)
         self.validate_button.setEnabled(False)
         self.preview_button.setEnabled(False)
+        self.apply_json_button.setEnabled(False)
+        self.preview_text.setReadOnly(True)
         self.run_button.setText("Running...")
 
         try:
             params = self._get_params()
             for warning in self._validate_params(params):
                 self.log_text.append(f"[WARNING] {warning}")
-            self.preview_text.setPlainText(json.dumps(params, indent=2, default=str))
+            self._set_preview_text(json.dumps(params, indent=2, default=str))
             self.save_settings()
         except Exception as e:  # noqa: BLE001
             self.show_error(f"Parameter error: {e}")
@@ -2033,6 +2157,8 @@ class FloodSimulationGUI(QMainWindow):
         self.run_button.setEnabled(True)
         self.validate_button.setEnabled(True)
         self.preview_button.setEnabled(True)
+        self.apply_json_button.setEnabled(True)
+        self.preview_text.setReadOnly(False)
         self.run_button.setText("Start Simulation")
 
     def show_error(self, message):
@@ -2056,6 +2182,8 @@ class FloodSimulationGUI(QMainWindow):
         self.run_button.setEnabled(True)
         self.validate_button.setEnabled(True)
         self.preview_button.setEnabled(True)
+        self.apply_json_button.setEnabled(True)
+        self.preview_text.setReadOnly(False)
         self.run_button.setText("Start Simulation")
 
     # ------------------------------------------------------------------------------------------------------------
@@ -2097,6 +2225,87 @@ class FloodSimulationGUI(QMainWindow):
             if name in self.input_fields:
                 continue
             settings.setValue(f"gui/{name}", widget.value() if isinstance(widget, ChoiceRow) else widget.isChecked())
+
+
+def _check_json_type(key, value, kind):
+    """Reject values the form would otherwise silently coerce or lose."""
+    if value is None:
+        return
+    valid = {
+        "text": lambda v: isinstance(v, str),
+        "path": lambda v: isinstance(v, str),
+        "bool": lambda v: isinstance(v, bool),
+        "int": lambda v: type(v) is int or (type(v) is float and math.isfinite(v) and v.is_integer()),
+        "float": lambda v: type(v) is int or (type(v) is float and math.isfinite(v)),
+        "dict": lambda v: isinstance(v, dict),
+    }
+    if kind.endswith("_list"):
+        item_kind = kind.removesuffix("_list")
+        if not isinstance(value, list):
+            raise ValueError(f"{key} must be a JSON array.")
+        for item in value:
+            if item is None:
+                raise ValueError(f"{key} cannot contain null.")
+            _check_json_type(key, item, "text" if item_kind == "str" else item_kind)
+    elif not valid[kind](value):
+        raise ValueError(f"{key} must have type {kind}.")
+
+
+def _prepare_json_value(widget, parser, value, key):
+    if isinstance(widget, QComboBox):
+        text = "" if value is None else str(value)
+        if not widget.isEditable() and widget.findText(text) < 0:
+            raise ValueError(f"{key}: unsupported value {value!r}.")
+        return text
+    if isinstance(widget, QSpinBox):
+        if value is None or not widget.minimum() <= value <= widget.maximum():
+            raise ValueError(f"{key} must be between {widget.minimum()} and {widget.maximum()}.")
+        return int(value)
+    if isinstance(widget, ReturnPeriodPicker):
+        if set(value or []) - set(widget.checkboxes):
+            raise ValueError(f"{key} contains unsupported return periods.")
+    elif isinstance(widget, DepthsWidget):
+        if not value or len(value) > 2:
+            raise ValueError(f"{key} must contain one or two depths.")
+    elif isinstance(widget, TemplateTable):
+        for name, item in (value or {}).items():
+            if item is not None and not isinstance(item, str):
+                raise ValueError(f"{key}.{name} must be text or null.")
+    elif isinstance(widget, QLineEdit):
+        if parser in {"float", "int", "text"}:
+            _check_json_type(key, value, parser)
+        if isinstance(value, list):
+            if parser == "bbox" and len(value) != 4:
+                raise ValueError("bbox must contain four coordinates.")
+            if any("," in str(item) or ";" in str(item) or "\n" in str(item) for item in value):
+                raise ValueError(f"{key} items cannot contain commas, semicolons or newlines in this form.")
+            return ", ".join(str(item) for item in value)
+        return _format_setting_value(value)
+    elif isinstance(widget, QCheckBox):
+        _check_json_type(key, value, "bool")
+    return value
+
+
+def _set_json_value(widget, parser, value):
+    if isinstance(widget, QCheckBox):
+        widget.setChecked(not value if parser == "inverted_bool" else bool(value))
+    elif isinstance(widget, ChoiceRow):
+        widget.set_value("depth" if value else "water")
+    elif isinstance(widget, DepthsWidget):
+        widget.cleaner_edit.setText(str(value[0]))
+        widget.bathymetry_edit.setText(str(value[-1]))
+    elif isinstance(widget, (DictTable, TemplateTable)):
+        widget.set_dict(value or {})
+    elif isinstance(widget, (MultiFilePicker, ReturnPeriodPicker)):
+        widget.set_values(value or [])
+    elif isinstance(widget, QComboBox):
+        widget.setCurrentText(value)
+    elif isinstance(widget, QSpinBox):
+        widget.setValue(value)
+    elif isinstance(widget, PathPicker):
+        widget.line_edit.setText(value or "")
+    elif isinstance(widget, QLineEdit):
+        widget.setText(value)
 
 
 def _parse_value(widget, parser, strict=True):

@@ -91,6 +91,11 @@ around a path are dropped. **Validate** checks the settings, **Preview JSON**
 shows them as a watershed dictionary, and **Start Simulation** runs them and
 shows the log. The GUI remembers its fields between sessions.
 
+The user is also able to incorporate a JSON into the GUI by copying the contents of
+the JSON, pasting them into hte **Preview JSON** window, and clicking the 
+**Apply JSON** button. Only one watershed from the JSON can be inserted into the 
+**Preview JSON** window.
+
 For complete GUI examples, follow one of the test cases:
 
 * [CONUS: Eastern Kentucky / National Water Model](test_case_conus.md) maps
@@ -134,6 +139,8 @@ file:
 ```bash
 flood-mapping json my_run.json --parallel --num_workers 8
 ```
+
+Here is a [complete example JSON](examples/ecuador_reanalysis.json).
 
 ## Command line
 
