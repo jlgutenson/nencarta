@@ -57,6 +57,18 @@ flowchart TD
 7. Optionally writes inputs for FIST and estimates flood damage with
     Go-Consequences.
 
+When `estimate_direct_economic_consequences` is enabled, NenCarta prepares each
+flood-depth map in WGS84 and feet, then runs Go-Consequences in Docker. It retrieves
+NSI structures within the map's extent and estimates structure and contents
+damage from the depth at each location. Each map's results are saved as a
+GeoPackage in `Consequences`. See
+[Direct economic consequences](methods.md#direct-economic-consequences).
+
+After the DEMs finish, `estimate_indirect_economic_consequences` can pool direct
+damage results for each event within a watershed and call ECAM. It requires
+`estimate_direct_economic_consequences`. See
+[Indirect economic consequences](methods.md#indirect-economic-consequences).
+
 [How it works](methods.md) explains these steps, with figures. Files that already exist
 are reused unless `overwrite` is set, so running again only redoes what is
 missing. The outputs are described under [Output folders](configuration.md#output-folders).

@@ -22,13 +22,17 @@ WORKDIR /app
 RUN git clone https://github.com/USACE/go-consequences.git
 WORKDIR /app/go-consequences
 
+COPY indirect_economic_consequences.go /app/nencarta/
+
 # Build and rename the executable to 'go-consequences'
 RUN export CGO_CFLAGS="$(gdal-config --cflags)" && \
     export CGO_LDFLAGS="$(gdal-config --libs)" && \
     go mod download && \
     go mod tidy && \
     # Key Change: Use -o to name the binary
-    go build -o go-consequences main.go
+    go build -o go-consequences main.go && \
+    go test ./indirecteconomics -run '^TestECAMParser' && \
+    go build -o nencarta-ecam /app/nencarta/indirect_economic_consequences.go
 
 
 # Stage 2: The Production Runtime 🚀 (Simplified package installation)
@@ -53,6 +57,7 @@ RUN apt update && \
 # Copy the new binary from the builder stage
 # Key Change: Copy the renamed binary 'go-consequences'
 COPY --from=builder /app/go-consequences/go-consequences /usr/local/bin/
+COPY --from=builder /app/go-consequences/nencarta-ecam /usr/local/bin/
 
 # Set the requested entrypoint
 # Key Change: Use the requested full path for the ENTRYPOINT

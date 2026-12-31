@@ -14,13 +14,15 @@ class ModelConfig:
             fist_inputs: list[tuple],
             mapper: Mapper,
             quiet: bool = False,
-            bathy_mapper_config: Path | None = None):
+            bathy_mapper_config: Path | None = None,
+            mapper_events: dict[Path, str] | None = None):
         self.arc_config = arc_config
         self.mapper_configs = mapper_configs
         self.fist_inputs = fist_inputs
         self.mapper = mapper
         self.quiet = quiet
         self.bathy_mapper_config = bathy_mapper_config
+        self.mapper_events = mapper_events or {}
 
     @property
     def rating_curves_exist(self) -> bool:

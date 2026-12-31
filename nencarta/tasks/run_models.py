@@ -112,7 +112,10 @@ def run_mapper_floodmaps(model_config: ModelConfig, workspace: Workspace) -> Flo
                if model_config.rating_curves_exist and not _mapper_has_required_outputs(config, workspace)]
     _run_mappers(configs, model_config)
             
-    return FloodMapperBulkOutput(model_config.mapper_configs)
+    outputs = FloodMapperBulkOutput(model_config.mapper_configs)
+    for output in outputs.outputs:
+        output.event_key = model_config.mapper_events.get(output.config_path)
+    return outputs
 
 def _run_mappers(configs: list[Path], model_config: ModelConfig) -> None:
     """Run the flood mapper on each config file (_run_mapper): Curve2Flood all at once, with Curve2Flood_Batch where

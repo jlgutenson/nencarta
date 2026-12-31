@@ -58,6 +58,8 @@ def test_pasted_json_sets_fields_choices_and_model_arguments(window):
         "return_periods": [1.5, 100], "exclude": [123, 456], "StrmOrder_Lower": 2,
         "land_cover_cache": ["C:/land.tif"], "mannings_text_file": "C:/mannings.txt",
         "clean_dem": True, "use_specified_depth_for_bathy_mask": True,
+        "estimate_direct_economic_consequences": True,
+        "estimate_indirect_economic_consequences": True,
         "specify_depths_for_bathy_mask": [0.2, 0.3],
         "arc_args": {"degree_manip": 12.5, "coefficient_depth": 0.27, "exponent_depth": 0.21,
                      "Valley_Sections": True, "Valley_Dir_Widths": 12, "k_decay": 4},

@@ -7,7 +7,7 @@ from .configs import (
     define_mapper_bathymetry_config,
     define_mapper_configs,
 )
-from .consequences import run_consequences
+from .consequences import run_direct_consequences, run_indirect_consequences
 from .create_mannings_n import Create_BaseLine_Manning_n_File_ESA
 from .fist import get_fist_inputs, run_fist
 from .filter_streams_without_reanalysis import filter_streams_without_reanalysis
@@ -67,7 +67,8 @@ __all__ = [
     "run_arc_bathymetry",
     "run_arc_for_initial_floodmap",
     "run_boundary_pass",
-    "run_consequences",
+    "run_direct_consequences",
+    "run_indirect_consequences",
     "run_fist",
     "run_fldpln_library",
     "run_mapper_bathymetry",

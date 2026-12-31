@@ -18,6 +18,8 @@ class FloodMapperOutput:
     velocity_map: Path = None
     depth_map: Path = None
     wse_map: Path = None
+    # Stable across DEMs for one simulation event; assigned by run_mapper_floodmaps.
+    event_key: str | None = None
 
     @classmethod
     def from_config(cls, config_path: Path):
@@ -66,4 +68,3 @@ class FloodMapperBulkOutput:
         for output in self.outputs:
             existing_rasters.extend(output.existing_rasters())
         return existing_rasters
-    

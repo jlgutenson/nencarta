@@ -60,7 +60,8 @@ Internet access is needed for GEOGLOWS flow statistics, the daily
 reanalysis data, and ESA WorldCover land cover. This OCONUS example uses
 downloaded FABDEM tiles instead of automatic USGS DEM downloads. It does
 not invoke the CONUS-only NSI/Go-Consequences workflow:
-`estimate_consequences` and `make_fist_inputs` are false. Docker is not
+`estimate_direct_economic_consequences`, `estimate_indirect_economic_consequences`,
+and `make_fist_inputs` are false. Docker is not
 required for this test case.
 
 ## 3. Download the inputs
@@ -344,7 +345,9 @@ selected on **Inputs**. Each DEM still receives its own FLDPLN library.
 | Tab and GUI control | Entry |
 | --- | --- |
 | **FIST**: Make FIST inputs | **Off** |
-| **Go Consequences**: Estimate the flood damage with Go-Consequences | **Off** |
+| **Go Consequences**: Estimate direct economic consequences with Go-Consequences | **Off** |
+| **Go Consequences**: Estimate indirect economic consequences with ECAM | **Off** |
+
 
 ### Run tab
 

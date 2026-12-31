@@ -326,8 +326,12 @@ CONFIG_SECTIONS = {
         "overwrite_floodmaps": ConfigOption(True, "bool", "Remake flood maps that already exist."),
         "make_fist_inputs": ConfigOption(True, "bool", "Write FIST inputs (GeoJSON water surface points) for each "
                                                        "forecast or user flow file. Needs make_curvefile."),
-        "estimate_consequences": ConfigOption(False, "bool", "Estimate flood damage with Go-Consequences (needs "
-                                                             "Docker; CONUS only). Turns on make_depth_maps."),
+        "estimate_direct_economic_consequences": ConfigOption(False, "bool", "Estimate direct economic consequences "
+                                                                            "with Go-Consequences (needs Docker; "
+                                                                            "CONUS only). Turns on make_depth_maps."),
+        "estimate_indirect_economic_consequences": ConfigOption(False, "bool", "Estimate county production and "
+                                                                              "employment impacts with ECAM. "
+                                                                              "Requires estimate_direct_economic_consequences."),
         "folder_paths": ConfigOption(None, "dict", "Where each output folder goes, as path templates. Default: "
                                                    "output_dir/name/<folder>."),
         "short_file_names": ConfigOption(False, "bool", "Drop the <source>_<DEM>_ prefix from file names."),

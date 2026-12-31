@@ -311,8 +311,9 @@ library itself is still a Parquet file.
 
 ### FIST, Go Consequences, and Run tabs
 
-Turn **Make FIST inputs** and **Estimate the flood damage with
-Go-Consequences** off. On **Run**, enter:
+Turn **Make FIST inputs**, **Estimate direct economic consequences with
+Go-Consequences**, and **Estimate indirect economic consequences with ECAM** 
+off. On **Run**, enter:
 
 | GUI control | Entry |
 | --- | --- |
@@ -682,7 +683,8 @@ the unnecessary ocean input is cleared.
       "make_velocity_maps": false,
       "make_wse_maps": false,
       "make_fist_inputs": false,
-      "estimate_consequences": false,
+      "estimate_direct_economic_consequences": false,
+      "estimate_indirect_economic_consequences": false,
       "overwrite": true,
       "overwrite_floodmaps": true,
       "compression": "LZW",

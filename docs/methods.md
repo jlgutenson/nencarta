@@ -481,3 +481,202 @@ flowchart LR
     ARC starts each outlet from the point nearest its last cross section, if
     one is within 3 cells, and the others from normal depth. The DEM is then
     mapped as usual.
+
+## Direct economic consequences
+
+Enable `estimate_direct_economic_consequences` to estimate flood damage to
+buildings and their contents using Go-Consequences and the National Structure
+Inventory (NSI). NenCarta runs the assessment separately for each DEM's output
+depth map, preserving the forecast, return-period, or other simulation scenario
+represented by that map.
+
+NenCarta first reprojects the flood-depth raster to WGS84 (`EPSG:4326`) using
+bilinear resampling and converts valid depths from metres to feet. NoData values
+are retained. Feet are required by the library's depth-damage functions and
+foundation-height calculations. The prepared raster is saved in `Consequences`,
+alongside a JSON configuration that selects the NSI API as the structure provider,
+the raster as a depth-only hazard, and a GeoPackage as the results format. NenCarta
+passes this configuration to the `go-consequences:latest` Docker image.
+
+Go-Consequences requests NSI structures within the raster's bounding box and
+reads the raster cell at each structure's point location. Structures without a
+valid hazard value are omitted. Valid zero-depth cells can produce output records,
+so the resulting structure count is not necessarily a count of damaged buildings.
+The assessment uses point locations rather than integrating depth over building
+footprints.
+
+For each structure, Go-Consequences selects its built-in occupancy-specific
+structure and contents damage functions, using foundation-specific occupancy
+variants where available and a default occupancy when a match is unavailable.
+The NSI supplies structure and contents values, occupancy, foundation type,
+number of stories, census identifiers, and population attributes. The default
+NSI provider also applies the library's foundation-height assumptions, selected
+using occupancy, foundation type, and flood-zone information. The standard
+workflow uses central-tendency inputs and damage functions rather than an
+ensemble of uncertainty samples.
+
+Damage functions are evaluated at the flood depth relative to the foundation or
+first-floor reference height used by the library:
+
+```text
+depth_above_first_floor = raster_depth_ft - effective_foundation_height_ft
+structure_damage       = structure_damage_percent(depth_above_first_floor) / 100 * effective_structure_value
+contents_damage        = contents_damage_percent(depth_above_first_floor) / 100 * effective_contents_value
+```
+
+The effective values normally equal the NSI `val_struct` and `val_cont`. For
+buildings taller than the damage function represents, the library scales both
+values by the ratio of represented stories to the building's `num_story`, using
+`ceil(maximum_function_depth_ft / 9)` as the represented story count. Damage
+amounts inherit the inventory's dollar basis; NenCarta adds no price-year or
+inflation adjustment. The inventory version, damage functions, and default
+assumptions depend on the Go-Consequences version compiled into the Docker image.
+
+Each map produces a GeoPackage with a WGS84 point layer named `results`, containing
+structure identifiers (`fd_id`), census-block FIPS (`cbfips`), sampled depth in feet,
+occupancy and damage categories, population fields, structure and contents damage
+in dollars, and their damage fractions (`s_dam_per`, `c_dam_per`). The current
+spatial writer truncates long field names: `structure damage` becomes `structure`
+and `content damage` becomes `content da`. NenCarta stores these outputs, the
+prepared raster, and the JSON configuration in the configured `Consequences`
+directory and logs NSI retrieval or execution failures.
+
+These are physical structure and contents losses for each mapped scenario;
+they are not expected annual damages or estimates of business interruption and
+regional economic effects. Direct outputs remain separate by map. The optional
+indirect assessment below pools records for the same watershed and event and
+handles structures repeated across overlapping DEMs, as indirect economic consequence
+assessment occurs at a county scale.
+
+NenCarta currently estimates direct economic consequences in the coterminous United
+States (CONUS).
+
+## Indirect economic consequences
+
+Enable `estimate_indirect_economic_consequences` together with
+`estimate_direct_economic_consequences`. Direct estimation still runs once per
+depth map. A subsequent step waits for all DEMs, groups the current run's direct
+GeoPackages by watershed and simulation event, and calculates county loss ratios.
+Events use the simulation's own labels, including forecast issue date/hour,
+return period, reanalysis time, and separately mapped stochastic flow events.
+Different events and watersheds are never added together.
+
+The first five digits of each structure's `cbfips` identify its county: the first
+two are the state FIPS and the next three are the county code within the state.
+Within an event, overlapping DEMs can report the same `fd_id`. NenCarta keeps
+the whole record with the greatest combined structure and contents damage,
+including that record's population. It counts the structure once. For equal
+combined damages, the first record in sorted source-file order is retained.
+
+NenCarta downloads the full NSI inventory for each county represented in the
+direct results, using the [NSI structures API](https://www.hec.usace.army.mil/confluence/nsi/technicalreferences/latest/api-reference-guide).
+Each county is downloaded once per watershed run and reused across its events.
+The denominator includes residential and nonresidential structures, including
+structures outside the flood raster. This matches the capital and labor fields
+used by go-consequences' `StreamAbstractByFIPS_WithECAM`:
+
+```text
+capital_loss     = sum(selected structure damage + selected contents damage)
+baseline_capital = sum(county NSI val_struct + val_cont)
+CLR              = capital_loss / baseline_capital
+
+labor_loss       = sum(selected pop2pmu65) * 0.5
+baseline_labor   = sum(county NSI pop2pmu65)
+LLR              = labor_loss / baseline_labor
+```
+
+`pop2pmu65` is daytime population under 65, used as a labor proxy. Current direct
+GeoPackages do not retain duration, so NenCarta uses the upstream wrapper's
+fallback multiplier of `0.5`. It counts every selected direct-result record,
+including records with zero depth or zero damage, as that wrapper does. This
+does not estimate business-specific recovery times or normalize duration to an
+economic reference period. Loss ratios are not capped.
+
+The additional `indirect_economic_consequences.go` program is compiled into the
+Go-Consequences Docker image as `nencarta-ecam`. NenCarta writes a batch of county
+inputs and invokes that executable with an entrypoint override; the normal
+direct-consequences entrypoint stays in place. For each county, the helper calls
+`indirecteconomics.ComputeEcam(statefips, countyfips, CLR, LLR)` once with the
+calculated loss fractions. That library function handles the service request
+and parses the response. Loss fractions outside zero to one are rejected.
+NenCarta records the library's returned results or error and attempts the
+remaining counties even when one county fails. A nonzero ECAM service exit code
+marks that county/event `skipped` and does not fail the assessment. The decision
+uses the live response for each request; counties are not excluded based on
+previous runs.
+
+The Docker build clones [USACE/go-consequences](https://github.com/USACE/go-consequences)
+from GitHub and compiles that source together with NenCarta's ECAM helper.
+The cloned library supplies the ECAM request and response parser implementations.
+
+County polygons come from the Census Bureau's
+[TIGERweb county layer](https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/State_County/MapServer/1),
+queried by state and county FIPS and requested in WGS84. Each event gets a
+GeoPackage under `<output_dir>/<name>/Consequences` with:
+
+| Layer or attribute table | Contents |
+| --- | --- |
+| `county_summary` | County MultiPolygon geometry, FIPS codes/name, unique and raw direct-record counts, damage/population numerators, NSI denominators, CLR/LLR, status/error, `ecam_exit_code`, and calculated Total production/employment values. |
+| `production_impacts` | Each county/sector's reported `benchmark` and `post_shock`, with calculated `change` and `percent_change`. Total benchmark and post-shock values are sums of the non-Total sectors. |
+| `employment_impacts` | Each county/sector's reported `benchmark` and `post_shock`, with calculated `change` and `percent_change`. Total benchmark and post-shock values are sums of the non-Total sectors. |
+| `analysis_metadata` | Event, source GeoPackages, duplicate policy, duration multiplier, data-source URLs, creation time, and output units. |
+
+Sector tables join to county polygons by `county_geoid` (five digits) and `event`.
+After the Go helper creates `ecam_responses.json`, NenCarta reads it and calculates
+both change fields for every row in each successful county's production and
+employment results using `_calculate_ecam_changes` in `nencarta/tasks/consequences.py`:
+
+```text
+change = post_shock - benchmark
+percent_change = 100 * change / benchmark
+```
+
+Negative changes indicate reductions; positive changes indicate increases. When
+the benchmark is zero, `change` is still calculated but `percent_change` is null.
+NenCarta writes these calculations back to `ecam_responses.json` before exporting
+the GeoPackage. Non-Total sector benchmark and post-shock values remain as reported
+by ECAM. For each county and impact table, NenCarta rebuilds each existing `Total`
+row as follows, excluding all Total rows from the sums:
+
+```text
+Total.benchmark = sum(sector.benchmark)
+Total.post_shock = sum(sector.post_shock)
+Total.change = Total.post_shock - Total.benchmark
+Total.percent_change = 100 * Total.change / Total.benchmark
+```
+
+The Total percentage uses the summed levels rather than a sum or average of sector
+percentages. A zero Total benchmark produces a null Total percentage. Negative
+sector adjustments are included in the sums. Production and employment totals
+are calculated separately for each county and event.
+
+Production values are in millions of USD; employment values are job counts. The county summary includes
+`production_post_shock_million_usd` and `employment_post_shock` from the rebuilt
+Total rows. The county summary uses all four calculated Total fields.
+Missing or malformed report sections remain parsing errors.
+
+Nonzero service exit codes
+(including `512` and `768`) produce `status=skipped`, the numeric `ecam_exit_code`,
+the original library error message, empty sector results, and null economic
+summary values. A warning identifies each skipped event/county in the NenCarta
+log; `ecam.log`, `ecam_responses.json`, and the county summary retain the reason.
+Skipped counties keep their polygons and loss-input attributes.
+
+Successful library calls record `ecam_exit_code=0`. Parser, transport, and input
+errors retain `status=error`; an unknown ECAM exit code stays null. In particular,
+an exit-0 service report that the library cannot parse remains an error. A missing
+Total row leaves its summary fields null. The folder retains downloaded NSI
+inventories, batch input/output JSON, and `ecam.log` for inspection.
+
+Missing, invalid, or incomplete direct outputs prevent that event from being
+computed on a partial set of structures. Invalid NSI baselines, zero baseline
+capital/labor, and parser/transport failures are recorded as errors. As in the upstream
+wrapper, ECAM is skipped when either loss ratio is nonpositive. Unavailable
+economic results remain null, rather than being recorded as zero loss. If a
+county boundary request fails, the county still has a summary record with null
+geometry and a `boundary_error`; available ECAM sector results are retained.
+Errors are logged and the run is marked unsuccessful after available outputs
+have been saved.
+
+NenCarta currently estimates indirect economic consequences in the coterminous United
+States (CONUS).

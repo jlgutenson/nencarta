@@ -147,6 +147,8 @@ def test_cli_options_take_each_kind_of_value(monkeypatch):
         "--no-relocate_misplaced_streams", "--return_periods", "2", "100", "--bbox", "-105", "40", "-104", "41",
         "--depth_mask_distance", "12.5", "--age_of_forecast_days", "3", "--arc_args", '{"Gen_Slope_Dist": 20}',
         "--mapper", "Curve2Flood-FLDPLNpy",
+        "--estimate_direct_economic_consequences",
+        "--estimate_indirect_economic_consequences",
     )
 
     assert watershed["relocate_misplaced_streams"] is False
@@ -156,6 +158,8 @@ def test_cli_options_take_each_kind_of_value(monkeypatch):
     assert watershed["age_of_forecast_days"] == 3
     assert watershed["arc_args"] == {"Gen_Slope_Dist": 20}
     assert watershed["mapper"] == "Curve2Flood-FLDPLNpy"
+    assert watershed["estimate_direct_economic_consequences"] is True
+    assert watershed["estimate_indirect_economic_consequences"] is True
 
 
 def test_cli_requires_a_name_and_an_output_folder(capsys):

@@ -275,11 +275,12 @@ not need to be in the repository folder just to launch the installed GUI.
 Close the GUI when finished; you can then close the terminal. If you want to
 keep the terminal open for other work, `conda deactivate` leaves the environment.
 
-## Flood damage (optional)
+## Direct and indirect economic consequences (optional)
 
-The `estimate_consequences` feature uses Go-Consequences and the National
-Structure Inventory to estimate building impacts in the coterminous United
-States. Complete the NenCarta installation above, then follow these additional
+The `estimate_direct_economic_consequences` and `estimate_indirect_economic_consequences`
+feature uses Go-Consequences and the National Structure Inventory to estimate direct building
+and contents damage in the coterminous United States.
+Complete the NenCarta installation above, then follow these additional
 steps if you want this feature.
 
 ### 1. Install and start Docker
@@ -326,14 +327,19 @@ cd ~/nencarta
 
 If you chose another location, change to that location instead. Confirm that
 `Dockerfile.prod` is in this folder with `dir` (Windows) or `ls` (macOS/Linux).
-Build the image:
+The Dockerfile clones [USACE/go-consequences](https://github.com/USACE/go-consequences)
+from GitHub during the build. Build the image:
 
 ```text
 docker build --progress=plain --file Dockerfile.prod -t go-consequences:latest .
 ```
 
 Include the final period: it tells Docker to use the current folder as its
-build context. This first build downloads software and compiles Go-Consequences,
+build context. Keep `indirect_economic_consequences.go` in the NenCarta repository:
+the build copies it into its builder stage and compiles it against the cloned
+Go-Consequences module.
+This first build
+downloads software and compiles Go-Consequences and NenCarta's ECAM helper,
 so it can take several minutes. Wait for it to finish without an error.
 
 Then confirm that Docker has the image:
@@ -347,16 +353,43 @@ Keep the name `go-consequences:latest`; NenCarta uses it when starting container
 This confirms that the image exists; a simulation exercises consequence
 estimation with actual inputs.
 
-### 3. Enable flood damage in NenCarta
+### 3. Enable direct economic consequences in NenCarta
 
 Keep Docker running whenever you estimate consequences. Activate
 `nencarta_py312` and open the GUI as described above. On the **Go Consequences**
-tab, check **Estimate the flood damage with Go-Consequences**
-(`estimate_consequences`). For JSON configurations,
-set `"estimate_consequences": true` in the watershed's settings. The
+tab, check **Estimate direct economic consequences with Go-Consequences**
+(`estimate_direct_economic_consequences`). For JSON configurations,
+set `"estimate_direct_economic_consequences": true` in the watershed's settings. The
 [Kentucky test case](test_case_conus.md) walks through a run with building impacts.
 
 Build the image once; opening NenCarta again does not require rebuilding it.
+Rebuild after changing the Dockerfile or NenCarta's Go helper.
+
+### 4. Enable indirect economic consequences (optional)
+
+On **Go Consequences**, also check **Estimate indirect economic consequences
+with ECAM**. Both options must be enabled. In JSON or a Python dictionary, use:
+
+```json
+{
+  "estimate_direct_economic_consequences": true,
+  "estimate_indirect_economic_consequences": true
+}
+```
+
+For CLI runs, provide both `--estimate_direct_economic_consequences` and
+`--estimate_indirect_economic_consequences`. The indirect option defaults to false.
+An image built before this feature was added must be rebuilt with the command
+above; the new image contains `/usr/local/bin/nencarta-ecam` alongside the original
+direct-consequences executable. The direct entrypoint is unchanged.
+
+Rebuild the image after updating NenCarta's ECAM helper. Its handling of nonzero
+ECAM exit codes (skip the county and record the reason) is compiled into that binary.
+
+Internet access is needed for county-wide NSI inventories, Census TIGERweb county
+boundaries, and the ECAM service. Results appear in
+`<output_dir>/<name>/Consequences`; see the
+[method and output description](methods.md#indirect-economic-consequences).
 
 ## Troubleshooting
 

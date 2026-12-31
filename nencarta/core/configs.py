@@ -348,9 +348,10 @@ class NencartaConfig:
         except ValueError as exc:
             raise ValueError(f"{name}: {exc}") from None
 
-        if self.stochastic and self.estimate_consequences:
+        if self.stochastic and self.estimate_direct_economic_consequences:
             LOG.warning(f"{name}: with Model_Type Stochastic the depth maps are the deepest of the simulations, so "
-                        "estimate_consequences estimates the damage of that upper envelope, not of the median flood.")
+                        "estimate_direct_economic_consequences estimates the damage of that upper envelope, "
+                        "not of the median flood.")
 
     def warn_if_multiple_primary_dems(self):
         """Warn when both dem and dem_dir are given."""
@@ -540,8 +541,9 @@ class NencartaConfig:
         self.validate_reanalysis()
         self.return_periods = self.validate_return_periods()
 
-        if not self.get("make_depth_maps") and self.get('estimate_consequences'):
-            LOG.warning(f"Watershed '{self.get('name', 'unknown')}': 'make_depth_maps' is False but 'estimate_consequences' is True. Setting 'make_depth_maps' to True.")
+        if not self.get("make_depth_maps") and self.get("estimate_direct_economic_consequences"):
+            LOG.warning(f"Watershed '{self.get('name', 'unknown')}': 'make_depth_maps' is False but "
+                        "'estimate_direct_economic_consequences' is True. Setting 'make_depth_maps' to True.")
             self.config_dict['make_depth_maps'] = True
 
         self.dem_filter: str = self.get("dem_filter")
@@ -595,7 +597,11 @@ class NencartaConfig:
         self.lake_filter_json: str = self.get_path("lake_filter_json")
         self.lakes: str = self.get_path("lakes")
         self.ocean: str = self.get_path("ocean")
-        self.estimate_consequences: bool = self.get("estimate_consequences")
+        self.estimate_direct_economic_consequences: bool = self.get("estimate_direct_economic_consequences")
+        self.estimate_indirect_economic_consequences: bool = self.get("estimate_indirect_economic_consequences")
+        if self.estimate_indirect_economic_consequences and not self.estimate_direct_economic_consequences:
+            raise ValueError("estimate_indirect_economic_consequences requires "
+                             "estimate_direct_economic_consequences to be true.")
         self.overwrite_floodmaps: bool = self.get("overwrite_floodmaps")
         self.remove_old_forecast_files: bool = self.get("remove_old_forecast_files")
         self.make_fist_inputs: bool = self.get("make_fist_inputs")

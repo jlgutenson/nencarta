@@ -40,12 +40,24 @@ def test_config_normalizes_core_options(workspace_tmp):
     assert config.floodmap_mode == FloodMapMode.FORECAST
     assert config.dem_filter == "*"
     assert config.overwrite is False
+    assert config.estimate_direct_economic_consequences is False
+    assert config.estimate_indirect_economic_consequences is False
 
 
 def test_config_accepts_overwrite_option(workspace_tmp):
     config = NencartaConfig(base_config(workspace_tmp, overwrite=True))
 
     assert config.overwrite is True
+
+
+def test_indirect_economics_requires_direct_economics(workspace_tmp):
+    with pytest.raises(ValueError, match="estimate_indirect_economic_consequences requires"):
+        NencartaConfig(base_config(workspace_tmp, estimate_indirect_economic_consequences=True))
+
+    config = NencartaConfig(base_config(workspace_tmp, estimate_direct_economic_consequences=True,
+                                       estimate_indirect_economic_consequences=True, make_depth_maps=False))
+    assert config.estimate_indirect_economic_consequences is True
+    assert config.make_depth_maps is True
 
 
 @pytest.mark.parametrize("source", ["NWM_short_range", "NWM_medium_range", "NWM_long_range"])

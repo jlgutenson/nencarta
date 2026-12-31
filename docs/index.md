@@ -30,6 +30,8 @@ Each has its own entry in the documentation navigation.
   DEM.
 * Map neighbouring DEMs whose flood maps meet with fewer seams.
 * Optionally estimate flood damage with Go-Consequences.
+* Estimate indirect county production and employment impacts with ECAM, using
+  direct damage results and county-wide NSI inventories (for the United States only).
 
 ## Where to start
 

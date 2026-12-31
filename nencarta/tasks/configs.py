@@ -350,7 +350,8 @@ def define_mapper_bathymetry_config(workspace: Workspace) -> Path | None:
     })
     return workspace.Mapper_FileName_Bathy
 
-def define_mapper_configs(workspace: Workspace, flow_file: Path, event: FlowEvent | None = None) -> Path:
+def define_mapper_configs(workspace: Workspace, flow_file: Path, event: FlowEvent | None = None,
+                          event_registry: dict[Path, str] | None = None) -> Path:
     """
     Write the flood mapper's config for one flow file: a forecast, reanalysis, user flows or a return period. Its flood
     maps are named after the flows. With ``event``, it maps that one of the flow file's events, from the event's own
@@ -437,4 +438,8 @@ def define_mapper_configs(workspace: Workspace, flow_file: Path, event: FlowEven
 
     LOG.info(f"Writing Mapper config to {config_path}.")
     _write_config(config_path, merge_args({**params, "# curve2flood_args": ""}, configs.curve2flood_args))
+    if event_registry is not None:
+        # Use the simulation's existing event label, rather than trying to
+        # infer forecasts/return periods from direct-result file names later.
+        event_registry[config_path] = f"{configs.floodmap_mode.value}:{postfix}"
     return config_path

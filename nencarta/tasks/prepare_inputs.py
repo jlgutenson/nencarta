@@ -104,15 +104,16 @@ def prepare_inputs_for_dem(workspace: Workspace) -> ModelConfig:
     bathy_mapper_config = define_mapper_bathymetry_config(workspace)
 
     mapper_configs = []
+    mapper_events = {}
     fist_inputs = []
     for flow_file in flow_files:
         # A stochastic run maps a single event, so a flow file with several gets a run for each (and FIST, which
         # reads the flows rather than the maps, still gets the flow file itself)
         events = split_flow_events(workspace, flow_file)
         if events:
-            mapper_configs.extend(define_mapper_configs(workspace, flow_file, event) for event in events)
+            mapper_configs.extend(define_mapper_configs(workspace, flow_file, event, mapper_events) for event in events)
         else:
-            mapper_configs.append(define_mapper_configs(workspace, flow_file))
+            mapper_configs.append(define_mapper_configs(workspace, flow_file, event_registry=mapper_events))
         if configs.make_fist_inputs:
             fist_inputs.extend(get_fist_inputs(workspace, flow_file))
 
@@ -122,4 +123,5 @@ def prepare_inputs_for_dem(workspace: Workspace) -> ModelConfig:
         fist_inputs,
         configs.mapper,
         configs.quiet,
-        bathy_mapper_config=bathy_mapper_config)
+        bathy_mapper_config=bathy_mapper_config,
+        mapper_events=mapper_events)

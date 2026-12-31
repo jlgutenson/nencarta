@@ -603,16 +603,65 @@ representative file triggers ARC again; use `overwrite` to regenerate old result
     the `Seed` file), and the upstream end of each stream whose inflowing
     streams have no flows. Not made in `return_period` mode.
 
-* <a id="json-estimate_consequences"></a>`estimate_consequences` (true/false, default false): Estimate the damage to
-    buildings in each depth map with Go-Consequences and the National Structure
+* <a id="json-estimate_direct_economic_consequences"></a>`estimate_direct_economic_consequences` (true/false, default false): Estimate direct economic
+    consequences (building and contents damage) in each depth map with Go-Consequences and the National Structure
     Inventory. Needs Docker and the `go-consequences` image (see
     [Installation](installation.md)), and the internet for the structures; CONUS only. Turns
     on `make_depth_maps`. Go-Consequences works in feet, so each depth map is
-    given to it in feet and WGS84 (`<depth map>_WGS84_ft.tif`), and the depths
+    given to it in feet and WGS84 (`Consequences/<depth map>_WGS84_ft.tif`), and the depths
     in its GeoPackages are in feet. Without Docker on the PATH, no damage is
     estimated, and the log says so. When Go-Consequences can't get the
     structures from the NSI, the log says so too: its GeoPackage then lacks
     some or all of them.
+
+    Use `estimate_direct_economic_consequences` in JSON files and Python
+    dictionaries. On the CLI, use `--estimate_direct_economic_consequences`
+    to enable it or `--no-estimate_direct_economic_consequences` to disable it.
+
+* <a id="json-estimate_indirect_economic_consequences"></a>`estimate_indirect_economic_consequences` (true/false, default false):
+    Currently only works for portions of the United States.
+    Estimate county production and employment impacts through ECAM, using direct
+    damage GeoPackages and county-wide NSI inventories. Requires
+    `estimate_direct_economic_consequences: true`; configuration validation fails
+    when indirect estimation is enabled without direct estimation. Needs Docker
+    and internet access to NSI, Census TIGERweb, and ECAM. The image must include
+    NenCarta's `nencarta-ecam` helper; rebuild it with the supplied `Dockerfile.prod`
+    if it was built before indirect estimation was added.
+
+    Direct GeoPackages are pooled across DEMs for the same simulation event,
+    separately for each watershed. Forecast issues, return periods, and separately
+    mapped flow events remain separate. For an overlapping structure (`fd_id`),
+    retain the record with greatest combined structure and contents damage and
+    count that record's daytime under-65 population once. Equal-damage ties retain
+    the first record in sorted source-file order.
+
+    Results are written to `<output_dir>/<name>/Consequences`,
+    with one GeoPackage per event containing county polygons and production and
+    employment attribute tables. NSI inventories are downloaded once per county
+    per watershed run and shared across events. If all DEMs share a configured
+    `folder_paths.Consequences` directory, indirect results use that directory
+    too. With different per-DEM directories, pooled results use the watershed's
+    `<output_dir>/<name>/Consequences` directory. See
+    [Indirect economic consequences](methods.md#indirect-economic-consequences)
+    for the ratios, duration assumption, and output fields.
+
+    The helper attempts `indirecteconomics.ComputeEcam` once per county and event.
+    Production rows contain benchmark output, post-shock output, and percent
+    change; employment rows contain benchmark employment, post-shock employment,
+    and absolute change. After reading the helper's `ecam_responses.json`, NenCarta
+    recalculates both change fields for every successful production and employment
+    row: `change = post_shock - benchmark` and
+    `percent_change = 100 * change / benchmark`. Percent change is null when the
+    benchmark is zero. For each county and impact table, the `Total` benchmark and
+    post-shock values are first rebuilt by summing the non-Total sector rows;
+    Total changes are then calculated from those sums. The updated rows are saved
+    back to the JSON and used in the GeoPackage. A nonzero ECAM service exit
+    code marks that county/event `skipped`, records `ecam_exit_code` and the reason,
+    and logs a warning. Other counties continue, and these skips do not fail the
+    assessment, including when every requested county is skipped. Economic
+    summary values remain null and sector results stay empty for skipped counties.
+    Parser, transport, and input failures remain errors. The batch request,
+    response JSON, and log are saved in `Consequences`.
 
 * <a id="json-folder_paths"></a>`folder_paths` (dictionary): Where each output folder goes, as a path
     template per folder: `DEM`, `ARC_InputFiles`, `FloodMap`,
@@ -713,7 +762,7 @@ single event, and keeps its names.
 The flood extent map contains the
 percentage of the simulations that flood each cell, rounded down but at least 1
 where any does. The depth, water surface elevation and velocity maps, and the
-depths `estimate_consequences` gets, are the simulations' largest. FIST's
+depths `estimate_direct_economic_consequences` gets, are the simulations' largest. FIST's
 inputs come from the flows, as without it.
 
 ## Running
@@ -881,9 +930,13 @@ Each DEM's outputs go in `<output_dir>/<name>`, one folder per kind:
 * `FloodMap`: the flood maps.
 * `FIST`: the FIST inputs, and the `Seed` file of the headwater streams'
     upstream ends.
-* `Consequences`: the Go-Consequences inputs and results (depths in feet). The
-    depth maps it reads, in feet and WGS84, are beside the flood maps
-    (`_WGS84_ft`).
+* `Consequences`: all consequence inputs and results: WGS84 depth copies in feet
+    (`_WGS84_ft.tif`), direct-assessment JSON files and GeoPackages, and pooled
+    indirect county GeoPackages for each event when enabled. Downloaded county
+    inventories are under `NSI`; `ecam_requests.json`, `ecam_responses.json`, and `ecam.log` are
+    alongside the result files. If DEMs use different per-DEM
+    consequence directories, pooled indirect outputs use the watershed-wide
+    `<output_dir>/<name>/Consequences` directory.
 
 With `outlet_exchange`, the DEMs also share a folder, `outlet_exchange_dir`
 (`<output_dir>/outlet_exchange` by default), where `pass1` writes each DEM's

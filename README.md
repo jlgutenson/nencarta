@@ -36,11 +36,24 @@ flood-mapping -h
 
 The two `git+` lines install ARC and Curve2Flood, in the versions NenCarta is tested with.
 
-To compute economic consequences from the flood maps, install Docker (e.g. [Docker Desktop](https://www.docker.com/products/docker-desktop/)) and build the Go-Consequences image:
+To compute direct economic consequences from the flood maps, install Docker (e.g. [Docker Desktop](https://www.docker.com/products/docker-desktop/)) and build from the NenCarta repository folder. The Dockerfile retrieves Go-Consequences from GitHub:
 
 ```bash
 docker build --progress=plain --file Dockerfile.prod -t go-consequences:latest .
 ```
+
+Enable it with `"estimate_direct_economic_consequences": true` in a watershed's JSON
+settings or Python dictionary, or `--estimate_direct_economic_consequences` on the
+CLI. It defaults to false and estimates building and contents damage using the
+existing Go-Consequences workflow.
+
+For county-level indirect impacts, also set `"estimate_indirect_economic_consequences": true`.
+NenCarta pools direct outputs for the same event within each watershed, downloads
+county-wide NSI totals and Census county polygons, and calls ECAM through the Go
+helper built by `Dockerfile.prod`. Each event gets a GeoPackage containing county
+summaries and production/employment attribute tables under
+`<output_dir>/<name>/Consequences`. Rebuild an older Docker image
+to include the helper. See [the calculation method](docs/methods.md#indirect-economic-consequences).
 
 You should be set up now. Have fun you dirty animals!
 

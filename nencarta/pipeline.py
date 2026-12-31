@@ -68,11 +68,16 @@ def build_pipeline(profile: bool, outlet_exchange: str = "off") -> Pipeline:
             mapspec="model_configs[i], mapper_arc_config[i] -> fist_outputs[i]",
         ),
         PipeFunc(
-            tasks.run_consequences,
-            "consequences_outputs",
+            tasks.run_direct_consequences,
+            "direct_consequence_outputs",
             renames={'floodmapper_bulk_output': 'mapper_outputs'},
-            mapspec="mapper_outputs[i], workspace[i] -> consequences_outputs[i]",
-        )
+            mapspec="mapper_outputs[i], workspace[i] -> direct_consequence_outputs[i]",
+        ),
+        PipeFunc(
+            tasks.run_indirect_consequences,
+            "indirect_consequences_outputs",
+            renames={"workspaces": "workspace"},
+        ),
     ]
 
     return Pipeline(

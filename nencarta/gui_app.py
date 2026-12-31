@@ -220,7 +220,8 @@ UNDERLYING_NAMES = {
     "floodmap_identifier": "floodmap_identifier",
     # FIST, Go Consequences
     "make_fist_inputs": "make_fist_inputs",
-    "estimate_consequences": "estimate_consequences",
+    "estimate_direct_economic_consequences": "estimate_direct_economic_consequences",
+    "estimate_indirect_economic_consequences": "estimate_indirect_economic_consequences",
     # Run
     "overwrite": "overwrite",
     "overwrite_floodmaps": "overwrite_floodmaps",
@@ -1684,9 +1685,15 @@ class FloodSimulationGUI(QMainWindow):
     def _add_consequences_tab(self):
         tab = self._make_tab("Go Consequences")
         group = self._make_group(tab, "Go-Consequences")
-        self._add_checkbox(group, "estimate_consequences", "Estimate the flood damage with Go-Consequences",
-                           _default("estimate_consequences"))
+        self._add_checkbox(group, "estimate_direct_economic_consequences",
+                           "Estimate direct economic consequences with Go-Consequences",
+                           _default("estimate_direct_economic_consequences"))
         self._add_note(group, "consequences_note", "Needs Docker, and works in CONUS only. It turns the depth maps on.")
+        self._add_checkbox(group, "estimate_indirect_economic_consequences",
+                           "Estimate indirect economic consequences with ECAM",
+                           _default("estimate_indirect_economic_consequences"))
+        self._add_note(group, "indirect_consequences_note",
+                       "Requires direct economic consequences and internet access to NSI and ECAM.")
 
     def _add_run_tab(self):
         tab = self._make_tab("Run")

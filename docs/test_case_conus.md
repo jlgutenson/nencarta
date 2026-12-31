@@ -38,7 +38,8 @@ of all three packages so the ARC and FLDPLN arguments below are recognized.
 
 This walkthrough enables flood-damage estimation, so also install Docker
 Desktop and build the Go-Consequences image. From the NenCarta
-repository folder:
+repository folder, run the following commands. The Dockerfile retrieves
+Go-Consequences from GitHub:
 
 ```powershell
 conda activate nencarta_py312
@@ -398,7 +399,8 @@ the model defaults apply, including `max_reach_length: 5000` m. Leave
 | Tab and GUI control | Entry |
 | --- | --- |
 | **FIST**: Make FIST inputs | **Off** |
-| **Go Consequences**: Estimate the flood damage with Go-Consequences | **On** |
+| **Go Consequences**: Estimate direct economic consequences with Go-Consequences | **On** |
+| **Go Consequences**: Estimate indirect economic consequences with ECAM | **Off** |
 
 ### Run tab
 
@@ -490,8 +492,8 @@ C:/Users/jlgut/OneDrive/Desktop/nencarta_libraries/Test_Cases/KY_Devcon/Results/
 | `VDT` | `NWM_DEM_VDT_Database_Bathy.txt` and `NWM_DEM_CurveFile_Bathy.csv`. |
 | `Bathymetry` | The water mask, `NWM_DEM_ARC_Bathy.tif`, and the combined terrain and bathymetry surface, `NWM_DEM_FS_Bathy.tif`. |
 | `FLDPLN` | `DEM_stream_info.csv` and the FLDPLN library. `use_parquet: false` controls the stream-info table, independently of GeoParquet stream-network output. |
-| `FloodMap` | Forecast flood-extent raster and GeoPackage, depth and water surface elevation rasters, and the WGS84 depth copy in feet used for consequences. |
-| `Consequences` | Go-Consequences JSON input and the building-results GeoPackage. |
+| `FloodMap` | Forecast flood-extent raster and GeoPackage, depth and water surface elevation rasters. |
+| `Consequences` | The WGS84 depth copy in feet, Go-Consequences JSON input, and the building-results GeoPackage. Indirect results and supporting files also go here when enabled. |
 
 Forecast products include the source, DEM name, issue date, and NWM hour.
 With this configuration, the current naming scheme gives:
@@ -502,8 +504,8 @@ FloodMap/
     NWM_medium_range_DEM_ARC_Flood_NWM_medium_range_ARC_FloodForecast_20250214_00.gpkg
     NWM_medium_range_DEM_ARC_FloodDepth_NWM_medium_range_ARC_FloodForecast_20250214_00.tif
     NWM_medium_range_DEM_ARC_FloodWSE_NWM_medium_range_ARC_FloodForecast_20250214_00.tif
-    NWM_medium_range_DEM_ARC_FloodDepth_NWM_medium_range_ARC_FloodForecast_20250214_00_WGS84_ft.tif
 Consequences/
+    NWM_medium_range_DEM_ARC_FloodDepth_NWM_medium_range_ARC_FloodForecast_20250214_00_WGS84_ft.tif
     NWM_medium_range_DEM_ARC_FloodDepth_NWM_medium_range_ARC_FloodForecast_20250214_00_WGS84_ft_consequences.json
     NWM_medium_range_DEM_ARC_FloodDepth_NWM_medium_range_ARC_FloodForecast_20250214_00_WGS84_ft_consequences.gpkg
 ```
